@@ -5,7 +5,9 @@ import tempfile
 import types
 import unittest
 from pathlib import Path
+from unittest.mock import AsyncMock
 
+from astrbot_plugin_meme_magpie.core.events.emoji_delivery import EmojiDeliveryUncertain
 from astrbot_plugin_meme_magpie.core.events.meme_sender_engine import MemeSenderEngine
 
 
@@ -398,6 +400,29 @@ class AutoEmojiFlowTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(main._emoji_turn_state(event).is_active_sent())
         self.assertFalse(handled)
         self.assertEqual(scheduled, [])
+
+    async def test_uncertain_qq_delivery_skips_retry_and_passive_meme(self):
+        main = _build_main(1.0)
+        event = DummyEvent("这是一段应正常发送的文字")
+        selector = main.meme_selector = types.SimpleNamespace(
+            is_path_allowed_for_event=lambda *_: True,
+            send_emoji_message=AsyncMock(side_effect=EmojiDeliveryUncertain()),
+            record_emoji_usage=AsyncMock(),
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "meme.gif"
+            path.touch()
+            state = main._emoji_turn_state(event)
+            state.set_candidates([{"path": str(path), "desc": "happy", "emotion": "happy"}])
+
+            for _ in range(2):
+                reply = [chunk async for chunk in main.send_meme(event, 1)]
+                self.assertIn("发送状态待确认", reply[0])
+            self.assertFalse(await main._prepare_emoji_response(event))
+
+        self.assertFalse(state.is_active_sent())
+        selector.send_emoji_message.assert_awaited_once()
+        selector.record_emoji_usage.assert_not_awaited()
 
     def test_streaming_final_result_detection(self):
         """只认流式收尾（STREAMING_FINISH），推流中的增量结果不算。"""

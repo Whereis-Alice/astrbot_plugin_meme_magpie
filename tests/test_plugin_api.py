@@ -8,6 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import pytest
 
+from astrbot_plugin_meme_magpie import plugin_api
 from astrbot_plugin_meme_magpie.plugin_api import PluginAPI
 
 
@@ -15,6 +16,41 @@ def _build_api(category_info):
     cfg = types.SimpleNamespace(get_category_info=lambda: category_info)
     plugin = types.SimpleNamespace(plugin_config=cfg)
     return PluginAPI(plugin)
+
+
+@pytest.mark.asyncio
+async def test_pending_stats_uses_real_config_capacity(monkeypatch):
+    api = _build_api([])
+    api.plugin.plugin_config.steal_pool_capacity = 40
+    api.plugin.db_service = types.SimpleNamespace(count_pending=lambda: 40)
+    monkeypatch.setattr(plugin_api, "jsonify", lambda data: data)
+    result = await api.handle_pending_stats()
+
+    assert result["stats"] == {"pending": 40, "capacity": 40, "paused": True}
+
+
+@pytest.mark.asyncio
+async def test_pending_categories_hide_zero_counts_but_keep_current_filter(monkeypatch):
+    api = _build_api([
+        {"key": "happy", "name": "开心"}, {"key": "angry", "name": "生气"},
+        {"key": "sad", "name": "难过"},
+    ])
+    api.plugin.db_service = types.SimpleNamespace(
+        get_pending_paginated=lambda **kwargs: ([], 0, {"happy": 3})
+    )
+    monkeypatch.setattr(plugin_api, "jsonify", lambda data: data)
+    monkeypatch.setattr(plugin_api, "request", types.SimpleNamespace(
+        args=types.SimpleNamespace(get=lambda key, default=None, **_: {
+            "category": "angry", "q": "猫",
+        }.get(key, default))
+    ))
+
+    result = await api.handle_list_pending()
+
+    assert result["category_total"] == 3
+    assert [(item["key"], item["count"]) for item in result["categories"]] == [
+        ("happy", 3), ("angry", 0),
+    ]
 
 
 class TestBuildCategoriesList:
@@ -67,7 +103,8 @@ class TestBuildCategoriesList:
 
 class TestDashboardPrefs:
     @pytest.mark.asyncio
-    async def test_page_override_persists_when_config_theme_changes(self):
+    @pytest.mark.parametrize("theme", ["terminal", "bili"])
+    async def test_page_override_persists_when_config_theme_changes(self, theme):
         store: dict = {}
 
         async def get_kv(key, default=None):
@@ -87,17 +124,17 @@ class TestDashboardPrefs:
         assert loaded["theme"] == "pixel"
         assert loaded["view"] == "grid"
 
-        updated = await api._update_dashboard_prefs({"theme": "terminal", "view": "list"})
-        assert updated == {"theme": "terminal", "view": "list", "page_size": "auto"}
+        updated = await api._update_dashboard_prefs({"theme": theme, "view": "list"})
+        assert updated == {"theme": theme, "view": "list", "page_size": "auto"}
         loaded = await api._load_dashboard_prefs()
         assert loaded == updated
-        assert store[api.DASHBOARD_PREFS_KEY]["theme"] == "terminal"
+        assert store[api.DASHBOARD_PREFS_KEY]["theme"] == theme
 
         config.webui_theme = "dark"
         loaded = await api._load_dashboard_prefs()
-        assert loaded == {"theme": "terminal", "view": "list", "page_size": "auto"}
+        assert loaded == {"theme": theme, "view": "list", "page_size": "auto"}
         assert store[api.DASHBOARD_PREFS_KEY] == {
-            "theme": "terminal",
+            "theme": theme,
             "view": "list",
         }
 
@@ -164,6 +201,7 @@ class TestDashboardPrefs:
     def test_normalize_theme_and_unknown(self):
         api = _build_api([])
         assert api._normalize_theme("dark") == "dark"
+        assert api._normalize_theme("bili") == "bili"
         assert api._normalize_theme("midnight") == "auto"
         assert api._normalize_theme("nope") == "auto"
         assert api._normalize_view("list") == "list"

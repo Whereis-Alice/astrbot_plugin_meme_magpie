@@ -322,3 +322,17 @@ class TestSendQqImageAsSticker:
 
         event.bot = types.SimpleNamespace(send=boom)
         assert await module.send_qq_image_as_sticker(event, str(path)) is False
+
+    @pytest.mark.asyncio
+    async def test_echo_timeout_is_distinct_from_definite_failure(self, delivery, tmp_path):
+        module, cls = delivery
+        path = tmp_path / "a.gif"
+        path.write_bytes(b"gif")
+        event, _sent = self._event(cls, [{"type": "image", "data": {}}])
+
+        async def timeout(*_args, **_kwargs):
+            raise RuntimeError("waitForSelfEcho timeout")
+
+        event.bot.send = timeout
+        with pytest.raises(module.EmojiDeliveryUncertain):
+            await module.send_qq_image_as_sticker(event, str(path))

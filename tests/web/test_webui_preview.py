@@ -63,6 +63,8 @@ async def test_bridge_js_and_static_assets_served():
             ("/archive-upload.js", "uploadArchive"),
             ("/template.js", "TEMPLATE"),
             ("/app.css", "{"),
+            ("/themes.css", '[data-theme="bili"]'),
+            ("/bili.css", ".bili-featured"),
             ("/vendor/vue.global.prod.js", "Vue"),
         ):
             resp = await client.get(path)

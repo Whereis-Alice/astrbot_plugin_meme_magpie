@@ -563,7 +563,7 @@ h2 {
 
 .toolbar-search input {
     width: 100%;
-    padding: 10px 12px 10px 36px;
+    padding: 10px 36px;
     background: var(--bg-base);
     border: 1px solid var(--glass-border);
     color: var(--text-primary);
@@ -576,6 +576,28 @@ h2 {
 .toolbar-search input:focus {
     border-color: var(--gold-primary);
     box-shadow: 0 0 8px rgba(var(--accent-soft-rgb), 0.2);
+}
+
+.search-clear-btn {
+    position: absolute;
+    inset: 50% 6px auto auto;
+    transform: translateY(-50%);
+    width: 28px;
+    height: 28px;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text-secondary);
+    font-family: inherit;
+    font-size: 20px;
+    line-height: 1;
+    cursor: pointer;
+}
+
+.search-clear-btn:hover,
+.search-clear-btn:focus-visible {
+    color: var(--text-primary);
+    background: var(--bg-card-hover);
 }
 
 .toolbar-actions {

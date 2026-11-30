@@ -7,6 +7,7 @@
 - 回填：启动时为已有 emoji 批量补算向量
 """
 
+import asyncio
 import hashlib
 import json
 from pathlib import Path
@@ -38,7 +39,7 @@ class EmbeddingService:
         self._provider: Any | None = None
         self._provider_dim: int = 0
 
-        # Provider 负缓存：同一配置下未找到时不再重复探测/打印日志
+        # 只缓存未找到的日志状态，允许核心或用户稍后加载提供商。
         self._provider_not_found: bool = False
         self._last_enable_embedding_search: bool | None = None
         self._last_embedding_provider_id: str | None = None
@@ -46,6 +47,9 @@ class EmbeddingService:
         # FaissVecDB
         self._faiss_db: Any | None = None
         self._faiss_available: bool | None = None  # None=未检测
+        self._faiss_initialization_lock = asyncio.Lock()
+        self._initialized_faiss: Any | None = None
+        self._corpus_ready = False
 
         # numpy 降级
         self._fallback_matrix: np.ndarray | None = None
@@ -74,6 +78,7 @@ class EmbeddingService:
             self._provider_not_found = False
             self._faiss_available = None
             self._faiss_db = None
+            self._initialized_faiss = None
             self.invalidate_cache()
             self._last_enable_embedding_search = current_enable
             self._last_embedding_provider_id = current_id
@@ -89,10 +94,6 @@ class EmbeddingService:
         if self._provider is not None:
             return self._provider
 
-        # 负缓存：同一配置下已确认无 provider，直接返回避免重复日志
-        if self._provider_not_found:
-            return None
-
         provider_id = getattr(self.plugin, "embedding_provider_id", None) or ""
 
         # 1. 按 ID 查找（对齐 livingmemory _initialize_providers）
@@ -107,6 +108,7 @@ class EmbeddingService:
                 else:
                     self._provider = provider
                     self._provider_dim = self._get_provider_dim(provider)
+                    self._provider_not_found = False
                     logger.info(
                         f"[Embedding] 使用指定 Provider: {provider_id} (dim={self._provider_dim})"
                     )
@@ -121,12 +123,14 @@ class EmbeddingService:
         if providers:
             self._provider = providers[0]
             self._provider_dim = self._get_provider_dim(self._provider)
+            self._provider_not_found = False
             pid = self._extract_provider_id(self._provider)
             logger.info(f"[Embedding] 自动选择首个 Provider: {pid} (dim={self._provider_dim})")
             return self._provider
 
-        logger.info("[Embedding] 未找到 Embedding Provider，嵌入检索不可用")
-        self._provider_not_found = True
+        if not self._provider_not_found:
+            logger.info("[Embedding] 未找到 Embedding Provider，暂用本地检索")
+            self._provider_not_found = True
         return None
 
     def _find_provider_by_id(self, provider_id: str) -> Any | None:
@@ -184,14 +188,7 @@ class EmbeddingService:
 
     def is_available(self) -> bool:
         """嵌入检索是否可用。"""
-        if not getattr(self.plugin, "enable_embedding_search", True):
-            return False
-
-        if self._init_faiss():
-            return True
-        if self._init_fallback():
-            return True
-        return False
+        return self._get_provider() is not None
 
     # ═══════════════════════════════════════════════════
     #  FaissVecDB（对齐 livingmemory _complete_initialization）
@@ -199,13 +196,12 @@ class EmbeddingService:
 
     def _init_faiss(self) -> bool:
         """初始化 FaissVecDB。"""
-        if self._faiss_available is not None:
-            return self._faiss_available
-
         provider = self._get_provider()
         if provider is None:
-            self._faiss_available = False
             return False
+
+        if self._faiss_available is not None:
+            return self._faiss_available
 
         try:
             import faiss  # noqa: F401
@@ -236,6 +232,30 @@ class EmbeddingService:
         if hasattr(self.plugin, "data_dir"):
             return str(self.plugin.data_dir)
         return "."
+
+    async def _prepare_faiss(self) -> bool:
+        """Make startup and the first request share the same backend initialization."""
+        async with self._faiss_initialization_lock:
+            if not self._corpus_ready and self._embedding_enabled():
+                await self._upgrade_corpus_if_needed()
+                self._corpus_ready = True
+            if not self._init_faiss() or self._faiss_db is None:
+                return False
+            db = self._faiss_db
+            if self._initialized_faiss is db:
+                return True
+            try:
+                await db.initialize()
+            except Exception as exc:
+                logger.warning(f"[Embedding] FaissVecDB 初始化失败，降级: {exc}")
+                if self._faiss_db is db:
+                    self._faiss_available = False
+                return False
+            if self._faiss_db is not db:
+                return False
+            self._initialized_faiss = db
+            logger.info("[Embedding] FaissVecDB 初始化完成")
+            return True
 
     # ═══════════════════════════════════════════════════
     #  numpy 降级（SQLite emoji_embedding 表）
@@ -346,8 +366,6 @@ class EmbeddingService:
         if not self._embedding_enabled():
             return
 
-        await self._upgrade_corpus_if_needed()
-
         # 1. Provider 就绪检查
         provider = self._get_provider()
         if provider is None:
@@ -356,17 +374,7 @@ class EmbeddingService:
             )
             return
 
-        # 2. 尝试 FaissVecDB
-        if self._init_faiss() and self._faiss_db is not None:
-            try:
-                await self._faiss_db.initialize()
-                logger.info("[Embedding] FaissVecDB 初始化完成 ✅")
-            except Exception as e:
-                logger.warning(f"[Embedding] FaissVecDB 初始化失败，降级: {e}")
-                self._faiss_available = False
-
-        # 3. 降级 numpy
-        if not self._faiss_available or self._faiss_available is None:
+        if not await self._prepare_faiss():
             if self._init_fallback():
                 self._check_fallback_dimension()
                 count = len(self._fallback_paths)
@@ -444,7 +452,7 @@ class EmbeddingService:
             text = text[:4000]
 
         # FaissVecDB 路径
-        if self._init_faiss() and self._faiss_db is not None:
+        if await self._prepare_faiss():
             try:
                 await self._faiss_db.insert(
                     content=text,
@@ -468,7 +476,7 @@ class EmbeddingService:
         """
         ok = True
 
-        if self._init_faiss() and self._faiss_db is not None:
+        if await self._prepare_faiss():
             try:
                 ds = self._faiss_db.document_storage
                 # 只删「查到的第一条」会让历史重复项永远清不完，这里一次多取几条删干净
@@ -550,7 +558,7 @@ class EmbeddingService:
         processed = query[:2000] if len(query) > 2000 else query
 
         # FaissVecDB 路径
-        if self._init_faiss() and self._faiss_db is not None:
+        if await self._prepare_faiss():
             try:
                 results = await self._faiss_db.retrieve(
                     query=processed, k=k, fetch_k=k * 2, rerank=False
@@ -686,7 +694,7 @@ class EmbeddingService:
             return 0
 
         # 判断当前活跃的存储后端，据此检查已有向量
-        using_faiss = self._init_faiss() and self._faiss_db is not None
+        using_faiss = await self._prepare_faiss()
         backend = "FaissVecDB" if using_faiss else "SQLite"
 
         # 读「已有向量」失败时必须中止：一旦当成「一条都没有」，下面会把整个库
@@ -952,6 +960,7 @@ class EmbeddingService:
                 pass
             self._faiss_db = None
             self._faiss_available = None
+            self._initialized_faiss = None
 
         data_dir = Path(self._resolve_data_dir())
         for name in ("emoji_faiss.db", "emoji_faiss.index"):
@@ -980,3 +989,4 @@ class EmbeddingService:
                 pass
             self._faiss_db = None
             self._faiss_available = False
+            self._initialized_faiss = None

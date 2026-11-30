@@ -57,7 +57,7 @@ class PluginAPI:
     REANALYZE_FIELDS = ("tags", "desc", "scenes", "overlay_text", "emotions")
     WORK_MAX_CHARS = 60
     DASHBOARD_PREFS_KEY = "dashboard_prefs"
-    VALID_THEMES = frozenset({"auto", "dark", "light", "pixel", "terminal"})
+    VALID_THEMES = frozenset({"auto", "dark", "light", "pixel", "terminal", "bili"})
     # WebUI 每页条数：auto = 按窗口自适应（旧行为），其余是固定档位。
     VALID_PAGE_SIZES = frozenset({"auto", "60", "120", "240"})
     # 备份导出任务：完成后保留多久（含下载文件），过期的任务与 zip 一起清掉
@@ -1532,7 +1532,10 @@ class PluginAPI:
                     "images": images,
                     "total": total,
                     "category_total": sum(int(count) for count in cat_counts.values()),
-                    "categories": self._build_categories_list(cat_counts),
+                    "categories": [
+                        item for item in self._build_categories_list(cat_counts)
+                        if item["count"] > 0 or item["key"] == category
+                    ],
                 }
             )
         except Exception as e:
@@ -1563,7 +1566,7 @@ class PluginAPI:
         try:
             db = self._db
             pending = db.count_pending() if db and hasattr(db, "count_pending") else 0
-            capacity = int(getattr(self.plugin, "steal_pool_capacity", 200) or 200)
+            capacity = int(getattr(self._cfg, "steal_pool_capacity", 200))
             return jsonify(
                 {
                     "success": True,

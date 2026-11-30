@@ -19,6 +19,7 @@ class _MemeTurnState:
 
     def __init__(self) -> None:
         self._active_sent = False
+        self.delivery_uncertain = False
         self._candidates: list[dict] = []
         self._auto_decided = False
         self._auto_allowed = False
@@ -77,6 +78,7 @@ class _MemeTurnState:
     def reset_for_new_turn(self) -> None:
         """重置回合状态，为新的一轮对话做准备。"""
         self._active_sent = False
+        self.delivery_uncertain = False
         self._candidates = []
         self._auto_decided = False
         self._auto_allowed = False
@@ -263,7 +265,7 @@ class MemeSenderEngine:
         turn_state = self.emoji_turn_state(event)
         if event.get_extra("magpie_auto_emoji_turn_claimed"):
             return False
-        if turn_state.is_active_sent():
+        if turn_state.is_active_sent() or turn_state.delivery_uncertain:
             return False
         if not turn_state.claim_auto_send_meme():
             return False
@@ -330,7 +332,7 @@ class MemeSenderEngine:
         self, event: AstrMessageEvent, text: str, user_message: str,
     ) -> MemeDecision | None:
         state = self.emoji_turn_state(event)
-        if state.is_active_sent():
+        if state.is_active_sent() or state.delivery_uncertain:
             return MemeDecision()
         if not state._rerank_complete:
             try:
@@ -404,8 +406,9 @@ class MemeSenderEngine:
             decision = await asyncio.wait_for(
                 self._rerank_for_turn(event, text, user_message), timeout=self.attach_timeout(),
             )
-            if self.emoji_turn_state(event).is_active_sent():
-                return True  # A tool sent a meme while the decision was in flight.
+            turn_state = self.emoji_turn_state(event)
+            if turn_state.is_active_sent() or turn_state.delivery_uncertain:
+                return True  # No additional image should be attached or scheduled.
             if decision is not None:
                 if not self._candidate_reranker.is_current(decision, event):
                     return True  # Handled abstention; do not queue a random fallback.
@@ -500,7 +503,8 @@ class MemeSenderEngine:
             if delay > 0:
                 await asyncio.sleep(delay)
 
-            if self.emoji_turn_state(event).is_active_sent():
+            turn_state = self.emoji_turn_state(event)
+            if turn_state.is_active_sent() or turn_state.delivery_uncertain:
                 return
             if decision is not None:
                 if not self._candidate_reranker.is_current(decision, event):

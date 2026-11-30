@@ -34,7 +34,7 @@ This derivative continues to comply with AGPL-3.0.
 当前上游 README 已统一为 AGPL-3.0。本衍生项目继续遵循 AGPL-3.0。
 
 Selected improvements were adapted from upstream through commit
-fbbb8483536887f10fbc8355781c19f33d79b6ed (3.1.2).
+a1f28f673df93a93727d55f55bbb78a5d56807d1 (3.2.5).
 部分改进参考并移植自上游上述提交，具体改动见 CHANGELOG.md。
 
 

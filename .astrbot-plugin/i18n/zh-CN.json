@@ -292,7 +292,8 @@
         "暗色鎏金",
         "亮色",
         "像素",
-        "终端"
+        "终端",
+        "B 站风"
       ]
     },
     "_external_source_section": {
@@ -384,7 +385,8 @@
       },
       "search": {
         "library": "搜索表情包...",
-        "pending": "搜索待审核表情包..."
+        "pending": "搜索待审核表情包...",
+        "clear": "清空搜索"
       },
       "sort": {
         "newest": "最新入库",
@@ -710,14 +712,23 @@
         "light": "亮色",
         "pixel": "像素",
         "terminal": "终端",
+        "bili": "B 站风",
         "group_original": "原版",
         "group_game": "游戏背包",
+        "group_special": "特色主题",
         "save_hint": "点选后会保存为下次打开的默认主题。",
         "saved_default": "默认"
       },
       "view": {
         "grid": "网格视图",
         "list": "列表视图"
+      },
+      "bili": {
+        "featured": "表情专题",
+        "library": "最新表情",
+        "popular": "表情热榜",
+        "favorites": "我的收藏",
+        "browse": "去看看"
       },
       "kbd": {
         "navigate": "选择",

@@ -71,7 +71,7 @@ createApp({
         const pendingCategory = ref('');
         const pendingCurrentPage = ref(1);
         const pendingPageSize = ref(24);
-        let pendingFetchLock = false;
+        let pendingRequestId = 0;
         const bridge = window.AstrBotPluginPage;
         const localeVersion = ref(0);
 
@@ -437,7 +437,7 @@ createApp({
 
         const observeImages = () => {
             if (!imgObserver) return;
-            document.querySelectorAll('.item-image[data-hash]').forEach((el) => {
+            document.querySelectorAll('.item-image[data-hash], .pending-image[data-hash]').forEach((el) => {
                 if (!el.dataset.observed) {
                     el.dataset.observed = 'true';
                     imgObserver.observe(el);
@@ -523,6 +523,7 @@ createApp({
         const deletingEmotionKey = ref('');
 
         let searchTimeout = null;
+        let pendingSearchTimeout = null;
 
         const THEME_STORAGE_KEY = 'magpie_theme_mode';
         const VIEW_STORAGE_KEY = 'magpie_view_mode';
@@ -545,9 +546,16 @@ createApp({
             { value: 'light', key: 'light', fallback: 'Light', swatch: '#faf8f3,#8b6914', group: 'original' },
             { value: 'pixel', key: 'pixel', fallback: 'Pixel', swatch: '#2a1c10,#5d9c3d', group: 'game' },
             { value: 'terminal', key: 'terminal', fallback: 'Terminal', swatch: '#021408,#1bff80', group: 'game' },
+            { value: 'bili', key: 'bili', fallback: 'Bili Style', swatch: '#fb7299,#00aeec', group: 'special' },
         ];
-        const originalThemeOptions = computed(() => THEME_OPTIONS.filter((o) => o.group !== 'game'));
-        const gameThemeOptions = computed(() => THEME_OPTIONS.filter((o) => o.group === 'game'));
+        const themeOptionGroups = [
+            { key: 'original', fallback: 'Original' },
+            { key: 'game', fallback: 'Game inventory' },
+            { key: 'special', fallback: 'Featured' },
+        ].map((group) => ({
+            ...group,
+            options: THEME_OPTIONS.filter((opt) => opt.group === group.key),
+        }));
         const resolveThemeValue = (raw) => {
             return THEME_OPTIONS.some((o) => o.value === raw) ? raw : 'auto';
         };
@@ -562,11 +570,17 @@ createApp({
         // 不能当作用户选择，否则每次重开页面都会压过已保存主题。
         const themeMode = ref(resolveThemeValue(readStored(THEME_STORAGE_KEY) || 'auto'));
         const contextIsDark = ref(hostThemeFromQuery !== 'light');
+        const hostTheme = computed(() => contextIsDark.value ? 'dark' : 'light');
         const effectiveTheme = computed(() => (
-            themeMode.value !== 'auto' ? themeMode.value : (contextIsDark.value ? 'dark' : 'light')
+            themeMode.value === 'auto' ? hostTheme.value : themeMode.value
         ));
         const applyTheme = () => {
-            document.documentElement.setAttribute('data-theme', effectiveTheme.value);
+            const theme = effectiveTheme.value;
+            const root = document.documentElement;
+            root.dataset.theme = theme;
+            root.dataset.hostTheme = hostTheme.value;
+            root.dataset.hostWallpaper = window.parent !== window && (theme === 'dark' || theme === 'light')
+                ? 'on' : 'off';
         };
         let preferenceWriteQueue = Promise.resolve();
         const persistPrefs = (patch) => {
@@ -587,6 +601,21 @@ createApp({
         };
         const themePickerOpen = ref(false);
         const closeThemePicker = () => { themePickerOpen.value = false; };
+        const biliBannerSlides = [
+            { key: 'library', tone: 'pink', title: 'Latest Stickers', icon: '🎞️' },
+            { key: 'popular', tone: 'blue', title: 'Trending Stickers', icon: '🏆' },
+            { key: 'favorites', tone: 'orange', title: 'Favorites', icon: '⭐' },
+        ];
+        const biliBannerIndex = ref(0);
+        const biliBannerSlide = computed(() => biliBannerSlides[biliBannerIndex.value]);
+        const openBiliBanner = () => {
+            const slide = biliBannerSlide.value.key;
+            clearTimeout(searchTimeout);
+            searchQuery.value = '';
+            selectedCharacter.value = '';
+            sortBy.value = slide === 'popular' ? 'most_used' : 'newest';
+            selectLibraryCategory(slide === 'favorites' ? '__favorite__' : '');
+        };
 
         const visionProvidersOpen = ref(false);
         const visionProvidersLoading = ref(false);
@@ -737,7 +766,7 @@ createApp({
             const cleanKey = String(key || '').trim();
             if (!cleanKey || cleanKey === '__favorite__') return {};
             const hue = CATEGORY_HUES[cleanKey] ?? hashHue(cleanKey);
-            const isLightFamily = effectiveTheme.value === 'light';
+            const isLightFamily = effectiveTheme.value === 'light' || effectiveTheme.value === 'bili';
             const light = isLightFamily ? 36 : 66;
             return {
                 '--cat-accent': `hsl(${hue}, 58%, ${light}%)`,
@@ -1116,8 +1145,7 @@ createApp({
         };
 
         const fetchPendingImages = async (page = 1) => {
-            if (pendingFetchLock) return;
-            pendingFetchLock = true;
+            const requestId = ++pendingRequestId;
             pendingLoading.value = true;
             try {
                 const params = new URLSearchParams({
@@ -1128,10 +1156,12 @@ createApp({
                 });
                 const res = await apiFetch('api/pending?' + params.toString());
                 const data = await res.json();
+                if (requestId !== pendingRequestId) return;
                 if (!data.success) {
                     pendingImages.value = [];
                     pendingTotal.value = 0;
                     pendingCategoryTotal.value = 0;
+                    pendingCategories.value = [];
                     return;
                 }
                 const nextImages = data.images || [];
@@ -1140,7 +1170,6 @@ createApp({
                 const nextCategoryTotal = Number(data.category_total);
                 const lastPage = Math.max(1, Math.ceil(nextTotal / pendingPageSize.value));
                 if (page > lastPage && nextTotal > 0) {
-                    pendingFetchLock = false;
                     return await fetchPendingImages(lastPage);
                 }
                 pendingCurrentPage.value = page;
@@ -1150,9 +1179,9 @@ createApp({
                 pendingCategoryTotal.value = Number.isFinite(nextCategoryTotal)
                     ? nextCategoryTotal
                     : nextCategories.reduce((sum, category) => sum + category.count, 0);
-                nextImages.forEach(img => { if (img.hash) loadImageData(img.hash); });
+                nextTick(() => observeImages());
             } catch (e) { console.error(e); }
-            finally { pendingLoading.value = false; pendingFetchLock = false; }
+            finally { if (requestId === pendingRequestId) pendingLoading.value = false; }
         };
 
         const switchSection = (section) => {
@@ -1185,8 +1214,14 @@ createApp({
         };
 
         const pendingDebouncedSearch = () => {
-            clearTimeout(searchTimeout);
-            searchTimeout = setTimeout(() => fetchPendingImages(1), 400);
+            clearTimeout(pendingSearchTimeout);
+            pendingSearchTimeout = setTimeout(() => fetchPendingImages(1), 400);
+        };
+
+        const clearPendingSearch = () => {
+            clearTimeout(pendingSearchTimeout);
+            pendingSearchQuery.value = '';
+            fetchPendingImages(1);
         };
 
         const approvePending = async (id) => {
@@ -1446,6 +1481,12 @@ createApp({
         const debouncedSearch = () => {
             clearTimeout(searchTimeout);
             searchTimeout = setTimeout(() => fetchImages(1), 400);
+        };
+
+        const clearLibrarySearch = () => {
+            clearTimeout(searchTimeout);
+            searchQuery.value = '';
+            fetchImages(1);
         };
 
         const refreshView = async () => {
@@ -4093,6 +4134,7 @@ createApp({
             if (imgObserver) imgObserver.disconnect();
             clearTimeout(resizeTimer);
             clearTimeout(searchTimeout);
+            clearTimeout(pendingSearchTimeout);
             stopSourcePoll();
             stopExportPoll();
         });
@@ -4152,6 +4194,7 @@ createApp({
             getCategoryName,
             fetchPendingStats,
             pendingDebouncedSearch,
+            clearPendingSearch,
             approvePending,
             rejectPending,
             approvePendingBatch,
@@ -4366,6 +4409,7 @@ createApp({
 
             fetchImages,
             debouncedSearch,
+            clearLibrarySearch,
             deleteImage,
             toggleScope,
             prevPage,
@@ -4410,10 +4454,13 @@ createApp({
             themeMode,
             effectiveTheme,
             THEME_OPTIONS,
-            originalThemeOptions,
-            gameThemeOptions,
+            themeOptionGroups,
             setThemeMode,
             themePickerOpen,
+            biliBannerSlides,
+            biliBannerIndex,
+            biliBannerSlide,
+            openBiliBanner,
             hudHpPct,
             hudApPct,
             hudXpPct,

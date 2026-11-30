@@ -9,9 +9,9 @@ Plugin details page → "Meme Thief Dashboard". Two areas:
 
 Plus: single upload (with optional AI analysis), batch import, batch re-analysis, missing-description detection, external-source imports, duplicate cleanup, storage maintenance (scan and clear stale index entries, orphan files, thumbnails, temp files) and category management.
 
-Three themes (auto / terminal / pixel) and three languages; your choice is remembered.
+The theme menu saves your choice of Follow Host, Dark Gold, Light, Pixel, Terminal or Bili Style. Bili Style puts shortcuts for the latest, most-used and favourite stickers at the top of the library. Follow Host, Light and Dark Gold can show AstrBot's palette wallpaper.
 
-Rapid filter/category/character changes only apply the latest request's result.
+The library and the review queue both have a clear-search button. Rapid changes to filters, categories or characters only apply the latest result.
 Category keys must be safe single directory names. Existing valid Chinese names and
 case are preserved without automatic renaming or migration. Path separators, device
 names and linked directories are rejected; category updates validate the whole batch

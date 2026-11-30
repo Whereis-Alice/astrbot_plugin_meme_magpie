@@ -11,7 +11,7 @@ from astrbot.api import logger
 from astrbot.api.event import AstrMessageEvent
 from astrbot.api.message_components import Image as MessageImage
 
-from ..events.emoji_delivery import send_qq_image_as_sticker
+from ..events.emoji_delivery import EmojiDeliveryUncertain, send_qq_image_as_sticker
 from ..events.event_context import get_event_platform_name, unwrap_event
 
 from .text_similarity import calculate_hybrid_similarity, tokenize_for_bm25, _extract_words
@@ -878,6 +878,9 @@ class MemeSmartSelectService:
             logger.debug(f"[MemeThief] 已发送表情包 ({send_mode}): {emoji_path}")
             return True
 
+        except EmojiDeliveryUncertain:
+            self.plugin._emoji_turn_state(event).delivery_uncertain = True
+            return False
         except Exception as e:
             logger.error(f"发送表情包失败: {e}", exc_info=True)
             return False

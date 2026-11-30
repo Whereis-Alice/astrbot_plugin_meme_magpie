@@ -292,7 +292,8 @@
         "Dark gilded",
         "Light",
         "Pixel",
-        "Terminal"
+        "Terminal",
+        "Bili Style"
       ]
     },
     "_external_source_section": {
@@ -384,7 +385,8 @@
       },
       "search": {
         "library": "Search stickers...",
-        "pending": "Search pending stickers..."
+        "pending": "Search pending stickers...",
+        "clear": "Clear search"
       },
       "sort": {
         "newest": "Newest",
@@ -710,14 +712,23 @@
         "light": "Light",
         "pixel": "Pixel",
         "terminal": "Terminal",
+        "bili": "Bili Style",
         "group_original": "Original",
         "group_game": "Game inventory",
+        "group_special": "Featured",
         "save_hint": "Your pick is saved as the default theme.",
         "saved_default": "Default"
       },
       "view": {
         "grid": "Grid view",
         "list": "List view"
+      },
+      "bili": {
+        "featured": "Featured stickers",
+        "library": "Latest Stickers",
+        "popular": "Trending Stickers",
+        "favorites": "Favorites",
+        "browse": "Browse"
       },
       "kbd": {
         "navigate": "Navigate",

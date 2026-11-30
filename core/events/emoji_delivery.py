@@ -8,6 +8,10 @@ from astrbot.api.event import AstrMessageEvent, MessageChain
 from astrbot.api.message_components import Image
 
 
+class EmojiDeliveryUncertain(RuntimeError):
+    """The QQ gateway may have sent the sticker before its receipt timed out."""
+
+
 async def send_qq_image_as_sticker(
     event: AstrMessageEvent,
     file_path: str,
@@ -33,8 +37,6 @@ async def send_qq_image_as_sticker(
     if not bool(getattr(plugin, "send_meme_as_qq_sticker", True)):
         return False
 
-    # 这里使用适配器内部接口做 QQ 专属优化；任何失败都交给调用方的标准
-    # event.send 路径回退，避免平台版本变化中断回复。
     try:
         file_source: str = file_path
         if plugin and getattr(plugin, "send_meme_as_gif", False):
@@ -52,8 +54,16 @@ async def send_qq_image_as_sticker(
         data["summary"] = summary
         data["sub_type"] = 1
         data["subType"] = 1
-        await event.bot.send(event.message_obj.raw_message, onebot_message)
-        return True
     except Exception as e:
+        logger.warning(f"构建 QQ 表情消息失败，将回退为普通图片发送: {e}")
+        return False
+
+    try:
+        await event.bot.send(event.message_obj.raw_message, onebot_message)
+    except Exception as e:
+        if "waitforselfecho timeout" in str(e).casefold():
+            logger.warning("QQ 表情发送回执超时，发送状态待确认，停止补发")
+            raise EmojiDeliveryUncertain("QQ 表情发送状态待确认") from e
         logger.warning(f"QQ 表情投递失败，将回退为普通图片发送: {e}")
         return False
+    return True

@@ -5,9 +5,11 @@
 2. 后台容量控制 / 孤儿清理静默永久删除用户攒下来的表情包文件。
 """
 
+import asyncio
 import os
 import sqlite3
 import types
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -25,6 +27,44 @@ ENTRIES = {
     "/a.png": {"category": "happy", "desc": "猫猫贴贴"},
     "/b.png": {"category": "sad", "desc": "狗狗流泪"},
 }
+
+
+def test_provider_lookup_recovers_after_core_loads():
+    providers = []
+    context = types.SimpleNamespace(get_all_embedding_providers=lambda: providers)
+    service = EmbeddingService(types.SimpleNamespace(context=context))
+
+    assert not service.is_available()
+    assert service._faiss_available is None
+    provider = types.SimpleNamespace()
+    providers.append(provider)
+    assert service._get_provider() is provider
+
+
+def test_loaded_hook_schedules_embedding_startup_once():
+    from tests.test_attach_delivery import Main
+    from task_scheduler import TaskScheduler
+
+    async def run():
+        plugin = Main.__new__(Main)
+        embedding = types.SimpleNamespace(
+            initialize=AsyncMock(), backfill_existing=AsyncMock(return_value=0)
+        )
+        plugin.plugin_config = types.SimpleNamespace(enable_embedding_search=True)
+        plugin.task_scheduler = TaskScheduler()
+        plugin.meme_selector = types.SimpleNamespace(
+            _smart_select_service=types.SimpleNamespace(_embedding_service=embedding)
+        )
+        plugin._terminated = False
+        plugin._embedding_startup_scheduled = False
+
+        await plugin._on_astrbot_loaded()
+        await plugin._on_astrbot_loaded()
+        await plugin.task_scheduler._tasks["embedding_startup"]
+        embedding.initialize.assert_awaited_once()
+        embedding.backfill_existing.assert_awaited_once()
+
+    asyncio.run(run())
 
 
 class _FakeDB:
@@ -196,6 +236,7 @@ class _FakeFaiss:
     def __init__(self, docs):
         self.document_storage = _FakeDocStore(docs)
         self.deleted: list[str] = []
+        self.initialize = AsyncMock()
 
     async def delete(self, doc_id):
         self.deleted.append(doc_id)
@@ -207,6 +248,29 @@ def _make_faiss_service(tmp_path, docs):
     svc._init_faiss = lambda: True
     svc._faiss_db = fake
     return svc, db, fake
+
+
+def test_concurrent_first_requests_initialize_faiss_once(tmp_path):
+    async def run():
+        service, _db, faiss = _make_faiss_service(tmp_path, [])
+        started = asyncio.Event()
+        finish = asyncio.Event()
+
+        async def initialize():
+            started.set()
+            await finish.wait()
+
+        faiss.initialize.side_effect = initialize
+        first = asyncio.create_task(service._prepare_faiss())
+        await started.wait()
+        second = asyncio.create_task(service._prepare_faiss())
+        await asyncio.sleep(0)
+        assert not second.done()
+        finish.set()
+        assert await asyncio.gather(first, second) == [True, True]
+        faiss.initialize.assert_awaited_once()
+
+    asyncio.run(run())
 
 
 @pytest.mark.asyncio

@@ -17,6 +17,7 @@ import io
 import json
 import os
 import sqlite3
+import threading
 import time
 import zipfile
 from pathlib import Path
@@ -28,6 +29,7 @@ from PIL import Image
 from core.db.database_service import DatabaseService
 from core.events.event_handler import EventHandler
 from core.sources.github_source import GitHubSource, _parse_repository
+from core.sources import http_source
 from core.sources.http_source import HTTPSource, validate_source_url
 from core.sources.models import (
     ExternalSourceError,
@@ -236,6 +238,40 @@ class _FakeSession:
 
     async def close(self):
         self.closed = True
+
+
+def test_http_source_preflight_and_redirect_dns_run_off_loop(tmp_path, monkeypatch):
+    service, _db = _service(tmp_path)
+    main_thread = threading.get_ident()
+    resolutions = []
+    session = _FakeSession([
+        _FakeResponse(302, headers={"Location": "https://private.example/catalog.json"}),
+    ])
+
+    def resolve(host, *_args, **_kwargs):
+        resolutions.append((host, threading.get_ident()))
+        address = "192.168.0.10" if host == "private.example" else "1.1.1.1"
+        return [(0, 0, 0, "", (address, 443))]
+
+    build = service._http_reader
+
+    def make_reader(spec):
+        reader = build(spec)
+        reader._session = session
+        return reader
+
+    monkeypatch.setattr(http_source.socket, "getaddrinfo", resolve)
+    monkeypatch.setattr(service, "_http_reader", make_reader)
+
+    with pytest.raises(ExternalSourceSecurityError, match="private address"):
+        asyncio.run(service.inspect({"url": "https://catalog.example/catalog.json"}))
+
+    assert [host for host, _ in resolutions] == [
+        "catalog.example", "catalog.example", "private.example",
+    ]
+    assert all(thread != main_thread for _, thread in resolutions)
+    assert len(session.calls) == 1
+    assert session.closed
 
 
 @pytest.mark.asyncio

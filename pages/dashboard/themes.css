@@ -1,0 +1,260 @@
+/* Theme picker fits both the full dashboard and AstrBot's narrow panel. */
+.theme-popover {
+    width: min(232px, calc(100vw - 24px));
+    min-width: 0;
+    max-height: calc(100dvh - var(--header-height) - 20px);
+    overflow-y: auto;
+}
+
+.theme-option {
+    width: 100%;
+    min-height: 36px;
+    padding: 6px 8px;
+    border: 0;
+    background: transparent;
+    font-family: inherit;
+    text-align: left;
+}
+
+.theme-option:focus-visible {
+    outline: 2px solid var(--gold-primary);
+    outline-offset: -2px;
+}
+
+@media (max-width: 768px) {
+    .codex-header .theme-popover {
+        inset: calc(var(--header-height) + 8px) 12px auto auto;
+    }
+
+    .toolbar-actions .toolbar-group {
+        flex-wrap: wrap;
+        min-width: 0;
+        max-width: 100%;
+    }
+}
+
+/* B 站风 palette adapted to the shared dashboard. */
+[data-theme="bili"] {
+    --bg-base: #f1f2f3;
+    --bg-elevated: #fff;
+    --bg-card: #fff;
+    --bg-card-hover: #f6f7f8;
+    --bg-slot: #f6f7f8;
+    --text-primary: #18191c;
+    --text-secondary: #4f555c;
+    --text-tertiary: #666b73;
+    --gold-primary: #ac2c58;
+    --gold-bright: #94304e;
+    --gold-dim: #edc2cf;
+    --gold-glow: rgba(var(--accent-rgb), 0.14);
+    --accent-rgb: 251, 114, 153;
+    --accent-soft-rgb: 0, 174, 236;
+    --success: #237541;
+    --warning: #955009;
+    --danger: #b92b43;
+    --favorite: #b93060;
+    --glass-bg: rgba(255, 255, 255, 0.94);
+    --glass-border: #e3e5e7;
+    --toolbar-gradient: #fff;
+    --pager-gradient: #fff;
+    --btn-gradient: #fff;
+    --btn-gradient-hover: #f6f7f8;
+    --panel-gradient: #fff;
+    --panel-header-gradient: linear-gradient(#fff, #f7f8f9);
+    --preview-gradient: radial-gradient(ellipse at top, #fff, #f1f2f3);
+    --toggle-gradient: #f1f2f3;
+    --bar-solid: #fff;
+    color-scheme: light;
+}
+
+[data-theme="bili"] body {
+    background-image:
+        radial-gradient(ellipse at 10% 0%, #ffe2ee 0, transparent 55%),
+        radial-gradient(ellipse at 100% 0%, #d8f2ff 0, transparent 50%);
+    background-attachment: fixed;
+}
+
+[data-theme="bili"] ::selection {
+    color: var(--text-primary);
+    background: #fcd2df;
+}
+
+[data-theme="bili"] :is(h1, h2, h3, .stat-value) {
+    color: var(--text-primary);
+    font-family: inherit;
+    letter-spacing: 0;
+    text-shadow: none;
+}
+
+[data-theme="bili"] .codex-header {
+    background: var(--glass-bg);
+    border-bottom-color: var(--glass-border);
+    box-shadow: 0 1px 5px #18191c0b;
+}
+
+[data-theme="bili"] .header-icon {
+    background: linear-gradient(135deg, #fb7299, #ffaaca);
+    border: 0;
+    border-radius: 12px;
+    color: #51142a;
+    box-shadow: 0 3px 12px #fb72994d;
+}
+
+[data-theme="bili"] :is(.sidebar, .inventory-panel, .modal-panel, .theme-popover, .batch-bar) {
+    background: var(--bg-elevated);
+    border-color: var(--glass-border);
+    box-shadow: 0 4px 16px #18191c12;
+}
+
+[data-theme="bili"] :is(.inventory-panel, .modal-panel)::before,
+[data-theme="bili"] :is(.inventory-panel, .modal-panel)::after,
+[data-theme="bili"] :is(.corner-bl, .corner-br, .modal-panel-corner-bl, .modal-panel-corner-br) {
+    display: none;
+}
+
+[data-theme="bili"] :is(.inventory-panel, .modal-panel) {
+    border-radius: 12px;
+}
+
+[data-theme="bili"] :is(.category-item, .section-tab, .theme-option, .view-toggle-btn) {
+    border-radius: 8px;
+}
+
+[data-theme="bili"] :is(.category-item.active, .section-tab.active, .theme-option.active, .view-toggle-btn.active) {
+    background: #fce8ef;
+    color: var(--gold-primary);
+    border-color: #f4c5d2;
+    box-shadow: none;
+}
+
+[data-theme="bili"] :is(.item-slot, .pending-card) {
+    border-color: var(--glass-border);
+    border-radius: 10px;
+    background: var(--bg-card);
+    box-shadow: 0 1px 3px #18191c14;
+}
+
+[data-theme="bili"] :is(.item-slot, .pending-card):hover {
+    border-color: #fb7299;
+    box-shadow: 0 6px 14px #18191c1c;
+}
+
+[data-theme="bili"] :is(.item-slot, .pending-card).selected {
+    border-color: #c44a74;
+    box-shadow: 0 0 0 2px #f5a0ba;
+}
+
+[data-theme="bili"] :is(.item-image, .pending-image) {
+    background: var(--bg-slot);
+}
+
+[data-theme="bili"] .item-info {
+    background: var(--bg-card);
+    border-top-color: var(--glass-border);
+}
+
+[data-theme="bili"] :is(.codex-btn, .theme-menu-btn, .pagination-btn, .favorite-btn, .item-more-btn) {
+    background: var(--btn-gradient);
+    color: var(--text-primary);
+    border-color: var(--glass-border);
+    box-shadow: 0 1px 2px #18191c0b;
+}
+
+[data-theme="bili"] :is(.codex-btn, .theme-menu-btn, .pagination-btn, .favorite-btn, .item-more-btn):hover {
+    background: var(--btn-gradient-hover);
+    color: var(--gold-primary);
+    border-color: var(--gold-dim);
+}
+
+[data-theme="bili"] .codex-btn.primary {
+    background: linear-gradient(100deg, #ff8eb0, #f9b1cc);
+    color: #51142a;
+    border-color: #e5779a;
+    text-shadow: none;
+}
+
+[data-theme="bili"] .codex-btn.primary:hover {
+    background: #ff9bbc;
+}
+
+[data-theme="bili"] .codex-btn.danger {
+    color: var(--danger);
+}
+
+[data-theme="bili"] :is(.toolbar-search input, .toolbar-sort-select, .codex-input, .modal-input, .modal-select, .modal-textarea) {
+    background: var(--bg-slot);
+    color: var(--text-primary);
+    border-color: var(--glass-border);
+}
+
+[data-theme="bili"] :is(.toolbar-search input, .codex-input, .modal-input, .modal-select, .modal-textarea):focus {
+    border-color: #c44a74;
+    box-shadow: 0 0 0 2px #fce8ef;
+}
+
+[data-theme="bili"] .scope-pill.public {
+    background: #e3f6ff;
+    border-color: #bae7fa;
+    color: #146780;
+}
+
+[data-theme="bili"] .scope-pill.local {
+    background: #fce8ef;
+    border-color: #f4c5d2;
+    color: var(--gold-primary);
+}
+
+[data-theme="bili"] .modal-overlay {
+    background: #18191c69;
+}
+
+/* Default themes keep their saved modes and visual identities. */
+[data-theme="dark"] body {
+    background-image:
+        radial-gradient(ellipse at 85% 0%, #28345270 0, transparent 55%),
+        radial-gradient(ellipse at 3% 100%, #5e451a42 0, transparent 38%);
+    background-attachment: fixed;
+}
+
+[data-theme="light"] body {
+    background-image:
+        radial-gradient(ellipse at 95% 0%, #fff8e5 0, transparent 55%),
+        radial-gradient(ellipse at 4% 100%, #f5e4cf 0, transparent 48%);
+    background-attachment: fixed;
+}
+
+/* AstrBot draws the wallpaper behind its iframe. Keep controls readable over it. */
+:root[data-host-wallpaper="on"] {
+    background: transparent;
+    --wallpaper-panel: color-mix(in srgb, var(--bg-elevated) 92%, transparent);
+    --wallpaper-card: color-mix(in srgb, var(--bg-card) 94%, transparent);
+}
+
+:root[data-host-wallpaper="on"][data-host-theme="dark"] { color-scheme: dark; }
+:root[data-host-wallpaper="on"][data-host-theme="light"] { color-scheme: light; }
+
+[data-host-wallpaper="on"] body {
+    background: transparent;
+    transition-property: color;
+}
+
+[data-host-wallpaper="on"][data-theme="dark"] body { color-scheme: dark; }
+[data-host-wallpaper="on"][data-theme="light"] body { color-scheme: light; }
+
+[data-host-wallpaper="on"] :is(.codex-header, .sidebar) {
+    background: var(--wallpaper-panel);
+}
+
+[data-host-wallpaper="on"] .inventory-panel {
+    background: var(--wallpaper-panel);
+}
+
+[data-host-wallpaper="on"] :is(.item-slot, .pending-card, .skeleton-card) {
+    background: var(--wallpaper-card);
+}
+
+@media (max-width: 768px) {
+    [data-host-wallpaper="on"] .sidebar {
+        background: var(--bg-elevated);
+    }
+}

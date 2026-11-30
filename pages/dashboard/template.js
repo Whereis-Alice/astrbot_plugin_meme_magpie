@@ -78,6 +78,7 @@ export const TEMPLATE = `
         <div class="theme-picker">
             <button type="button" class="theme-menu-btn"
                 @click.stop="themePickerOpen = !themePickerOpen"
+                :aria-expanded="themePickerOpen"
                 :aria-label="t('pages.dashboard.themes.title', 'Theme')"
                 :title="t('pages.dashboard.themes.title', 'Theme')">
                 <svg fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
@@ -85,25 +86,20 @@ export const TEMPLATE = `
                         d="M7 21a4.000 4.000 0 01-4-4V5a2 2 0 012-2h4a2 2 0 012 2v12a4.000 4.000 0 01-4 4zm0 0h12a2 2 0 002-2v-4a2 2 0 00-2-2h-2.343M11 7.343l1.657-1.657a2 2 0 012.828 0l2.829 2.829a2 2 0 010 2.828l-8.486 8.485M7 17h.01" />
                 </svg>
             </button>
-            <div v-if="themePickerOpen" class="theme-popover" @click.stop>
+            <div v-if="themePickerOpen" class="theme-popover" @click.stop @keydown.esc.stop="themePickerOpen = false">
                 <p class="theme-save-hint">{{ t('pages.dashboard.themes.save_hint', 'Your pick is saved as the default theme.') }}</p>
-                <div class="theme-group-label">{{ t('pages.dashboard.themes.group_original', 'Original') }}</div>
-                <div v-for="opt in originalThemeOptions" :key="opt.value" class="theme-option"
-                    :class="{ active: themeMode === opt.value }" @click="setThemeMode(opt.value); themePickerOpen = false">
-                    <span v-if="opt.swatch" class="theme-swatch"
-                        :style="{ background: 'linear-gradient(135deg, ' + opt.swatch.split(',')[0] + ' 50%, ' + opt.swatch.split(',')[1] + ' 50%)' }"></span>
-                    <span v-else class="theme-swatch" style="background: conic-gradient(#161b2a 50%, #faf8f3 50%)"></span>
-                    {{ t('pages.dashboard.themes.' + opt.key, opt.fallback) }}
-                    <span v-if="themeMode === opt.value" class="theme-default-tag">{{ t('pages.dashboard.themes.saved_default', 'Default') }}</span>
-                </div>
-                <div class="theme-group-label">{{ t('pages.dashboard.themes.group_game', 'Game inventory') }}</div>
-                <div v-for="opt in gameThemeOptions" :key="opt.value" class="theme-option"
-                    :class="{ active: themeMode === opt.value }" @click="setThemeMode(opt.value); themePickerOpen = false">
-                    <span class="theme-swatch"
-                        :style="{ background: 'linear-gradient(135deg, ' + opt.swatch.split(',')[0] + ' 50%, ' + opt.swatch.split(',')[1] + ' 50%)' }"></span>
-                    {{ t('pages.dashboard.themes.' + opt.key, opt.fallback) }}
-                    <span v-if="themeMode === opt.value" class="theme-default-tag">{{ t('pages.dashboard.themes.saved_default', 'Default') }}</span>
-                </div>
+                <template v-for="group in themeOptionGroups" :key="group.key">
+                    <div class="theme-group-label">{{ t('pages.dashboard.themes.group_' + group.key, group.fallback) }}</div>
+                    <button v-for="opt in group.options" :key="opt.value" type="button" class="theme-option"
+                        :class="{ active: themeMode === opt.value }" :aria-pressed="themeMode === opt.value"
+                        @click="setThemeMode(opt.value); themePickerOpen = false">
+                        <span v-if="opt.swatch" class="theme-swatch"
+                            :style="{ background: 'linear-gradient(135deg, ' + opt.swatch.split(',')[0] + ' 50%, ' + opt.swatch.split(',')[1] + ' 50%)' }"></span>
+                        <span v-else class="theme-swatch" style="background: conic-gradient(#161b2a 50%, #faf8f3 50%)"></span>
+                        {{ t('pages.dashboard.themes.' + opt.key, opt.fallback) }}
+                        <span v-if="themeMode === opt.value" class="theme-default-tag">{{ t('pages.dashboard.themes.saved_default', 'Default') }}</span>
+                    </button>
+                </template>
             </div>
         </div>
     </div>
@@ -202,6 +198,21 @@ export const TEMPLATE = `
         <div class="modal-panel-corner-br"></div>
 
         <template v-if="activeSection === 'library'">
+            <section v-if="effectiveTheme === 'bili'" class="bili-featured" :data-tone="biliBannerSlide.tone"
+                :aria-label="t('pages.dashboard.bili.featured', 'Featured stickers')">
+                <div class="bili-featured-content">
+                    <h2 aria-live="polite">{{ t('pages.dashboard.bili.' + biliBannerSlide.key, biliBannerSlide.title) }}</h2>
+                    <button type="button" class="bili-featured-cta" @click="openBiliBanner">
+                        {{ t('pages.dashboard.bili.browse', 'Browse') }} <span aria-hidden="true">→</span>
+                    </button>
+                </div>
+                <span class="bili-featured-art" aria-hidden="true">{{ biliBannerSlide.icon }}</span>
+                <div class="bili-featured-nav">
+                    <button v-for="(slide, index) in biliBannerSlides" :key="slide.key" type="button"
+                        :aria-pressed="index === biliBannerIndex" :aria-label="t('pages.dashboard.bili.' + slide.key, slide.title)"
+                        @click="biliBannerIndex = index"></button>
+                </div>
+            </section>
             <div class="inventory-toolbar">
                 <div class="toolbar-search">
                     <svg style="width:16px;height:16px;position:absolute;left:12px;top:50%;transform:translateY(-50%);color:var(--text-muted)"
@@ -210,7 +221,11 @@ export const TEMPLATE = `
                             d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
                     </svg>
                     <input v-model="searchQuery" @input="debouncedSearch"
-                        :placeholder="t('pages.dashboard.search.library', 'Search stickers...')">
+                        :placeholder="t('pages.dashboard.search.library', 'Search stickers...')"
+                        :aria-label="t('pages.dashboard.search.library', 'Search stickers...')">
+                    <button v-if="searchQuery" type="button" class="search-clear-btn" @click="clearLibrarySearch"
+                        :aria-label="t('pages.dashboard.search.clear', 'Clear search')"
+                        :title="t('pages.dashboard.search.clear', 'Clear search')">×</button>
                 </div>
 
                 <div class="toolbar-actions">
@@ -488,7 +503,11 @@ export const TEMPLATE = `
                             d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
                     </svg>
                     <input v-model="pendingSearchQuery" @input="pendingDebouncedSearch"
-                        :placeholder="t('pages.dashboard.search.pending', 'Search pending stickers...')">
+                        :placeholder="t('pages.dashboard.search.pending', 'Search pending stickers...')"
+                        :aria-label="t('pages.dashboard.search.pending', 'Search pending stickers...')">
+                    <button v-if="pendingSearchQuery" type="button" class="search-clear-btn" @click="clearPendingSearch"
+                        :aria-label="t('pages.dashboard.search.clear', 'Clear search')"
+                        :title="t('pages.dashboard.search.clear', 'Clear search')">×</button>
                 </div>
 
                 <div class="toolbar-actions">

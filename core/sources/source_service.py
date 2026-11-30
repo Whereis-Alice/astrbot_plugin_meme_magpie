@@ -198,7 +198,7 @@ class SourceService:
             self._check_inspection_ids(inspection)
             return inspection, reader
         if source_type in {"http", "http_json", "api"}:
-            reader = self._http_reader(spec)
+            reader = await asyncio.to_thread(self._http_reader, spec)
             try:
                 inspection = await reader.inspect(
                     cursor=str(spec.get("cursor") or "") or None

@@ -23,6 +23,7 @@ from .core.config.config import PluginConfig
 from .core.db.database_service import DatabaseService
 from .core.search.meme_selector import MemeSelector
 from .core.sources.source_service import SourceService
+from .core.events.emoji_delivery import EmojiDeliveryUncertain
 from .core.events.event_handler import EventHandler
 from .core.events.meme_sender_engine import MemeSenderEngine
 from .core.db.index_manager import IndexManager
@@ -126,6 +127,7 @@ class Main(Star):
         self._integration_api = MemeMagpieIntegrationAPI(self)
         self.integration_api = self._integration_api
         self.task_scheduler = TaskScheduler()
+        self._embedding_startup_scheduled = False
 
         # 初始化自然语言情绪分析器（新增）
         self.smart_emotion_matcher = SmartEmotionMatcher(self)
@@ -985,6 +987,9 @@ class Main(Star):
         turn_state = self._emoji_turn_state(event)
 
         try:
+            if turn_state.delivery_uncertain:
+                yield "发送状态待确认：本轮表情包可能已送达，请用文字继续回复。"
+                return
             if not self.is_send_enabled_for_event(event):
                 yield "发送失败：reason=send_disabled。当前会话已禁用表情包发送功能，请不要继续调用发送工具。"
                 return
@@ -1038,6 +1043,9 @@ class Main(Star):
             yield success_msg
             return
 
+        except EmojiDeliveryUncertain:
+            turn_state.delivery_uncertain = True
+            yield "发送状态待确认：表情包可能已送达，请用文字继续回复。"
         except Exception as e:
             logger.error(f"[Tool] 发送表情包失败: {e}", exc_info=True)
             yield f"发送出错：{e}"
@@ -1565,7 +1573,7 @@ class Main(Star):
         if any(isinstance(comp, MessageImage) for comp in getattr(result, "chain", [])):
             return False
         turn_state = self._emoji_turn_state(event)
-        if turn_state.is_active_sent():
+        if turn_state.is_active_sent() or turn_state.delivery_uncertain:
             return False
         text = result.get_plain_text() or ""
         if not text.strip():
@@ -1673,23 +1681,40 @@ class Main(Star):
             # 才跑第一次，重启频繁的机器可能永远等不到告警，所以启动时先报一次
             await self.maintenance.warn_capacity_pressure()
 
-            # 初始化嵌入向量服务 + 回填旧数据（仅在开启嵌入检索时）
-            if self.plugin_config.enable_embedding_search:
-                try:
-                    smart_service = getattr(self.meme_selector, "_smart_select_service", None)
-                    if smart_service and smart_service._embedding_service:
-                        await smart_service._embedding_service.initialize()
-                        # 同步回填旧数据（分批处理，每批 20 条）
-                        backfilled = await smart_service._embedding_service.backfill_existing(batch_size=20)
-                        if backfilled > 0:
-                            logger.info(f"[Embedding] 旧数据回填完成: {backfilled} 条新向量")
-                except Exception as e:
-                    logger.warning(f"[Embedding] 初始化失败: {e}")
+            # 热重载时已有 Provider，冷启动则等 AstrBot 加载完成。
+            provider_manager = getattr(self.context, "provider_manager", None)
+            if getattr(provider_manager, "inst_map", None):
+                self._schedule_embedding_startup()
 
             logger.info("[MemeThief] 插件初始化完成")
         except Exception as e:
             logger.error(f"初始化插件失败: {e}")
             raise
+
+    @filter.on_astrbot_loaded()
+    async def _on_astrbot_loaded(self) -> None:
+        self._schedule_embedding_startup()
+
+    def _schedule_embedding_startup(self) -> None:
+        if (
+            self._terminated or self._embedding_startup_scheduled
+            or not self.plugin_config.enable_embedding_search
+        ):
+            return
+        smart_service = getattr(self.meme_selector, "_smart_select_service", None)
+        if smart_service and smart_service._embedding_service:
+            self._embedding_startup_scheduled = True
+            self.task_scheduler.create_task("embedding_startup", self._initialize_embedding())
+
+    async def _initialize_embedding(self) -> None:
+        embedding = self.meme_selector._smart_select_service._embedding_service
+        try:
+            await embedding.initialize()
+            backfilled = await embedding.backfill_existing()
+            if backfilled > 0:
+                logger.info(f"[Embedding] 旧数据回填完成: {backfilled} 条新向量")
+        except Exception as e:
+            logger.warning(f"[Embedding] 初始化失败: {e}")
 
     def _hint_legacy_migration(self) -> None:
         """首次启动且本地还没有数据时，提示可以从旧插件迁移。"""

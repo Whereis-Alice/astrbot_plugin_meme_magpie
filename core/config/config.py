@@ -209,7 +209,7 @@ class PluginConfig(BaseModel):
     # False：跳过审核，自动入库（issue #89，方便"看到就收"的用户）。
     audit_required: bool = True
 
-    # WebUI 默认主题：auto/dark/light/pixel/terminal。页面内切换后写入 KV，优先于该项。
+    # WebUI 默认主题。页面内切换后写入 KV，优先于该项。
     webui_theme: str = "auto"
 
     # === 外部表情包源（Meme Pack 压缩包 / GitHub 仓库 / JSON 目录接口）===

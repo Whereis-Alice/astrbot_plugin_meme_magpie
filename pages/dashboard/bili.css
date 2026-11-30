@@ -1,0 +1,104 @@
+/* Featured Bili skin, adapted from astrbot_plugin_stealer. */
+[data-theme="bili"] .header-icon {
+    background: #fff url('./logo.png') center / cover no-repeat;
+    border: 1px solid #f5c2d0;
+}
+
+[data-theme="bili"] .header-icon svg { display: none; }
+
+[data-theme="bili"] .character-chip.active {
+    color: var(--gold-primary);
+    background: #fce8ef;
+    border-color: #f4c5d2;
+}
+
+.bili-featured {
+    --bili-banner-start: #ffd8e5;
+    --bili-banner-end: #f9a8c1;
+    --bili-banner-text: #681b3e;
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    isolation: isolate;
+    overflow: hidden;
+    min-height: 156px;
+    margin: 12px 12px 0;
+    padding: 20px 28px 27px;
+    border-radius: 11px;
+    color: var(--bili-banner-text);
+    background: radial-gradient(circle at 88% 70%, rgba(255, 255, 255, 0.36) 0 13%, transparent 13.2%),
+        linear-gradient(112deg, var(--bili-banner-start), var(--bili-banner-end));
+}
+
+.bili-featured[data-tone="blue"] {
+    --bili-banner-start: #d9f2ff;
+    --bili-banner-end: #8acfea;
+    --bili-banner-text: #093b57;
+}
+
+.bili-featured[data-tone="orange"] {
+    --bili-banner-start: #ffe9cc;
+    --bili-banner-end: #ffc186;
+    --bili-banner-text: #69370f;
+}
+
+[data-theme="bili"] .bili-featured h2 {
+    margin: 0 0 12px;
+    color: inherit;
+    font-size: clamp(1.25rem, 3vw, 2rem);
+    line-height: 1.2;
+}
+
+.bili-featured-cta {
+    border: 0;
+    border-radius: 7px;
+    padding: 7px 12px;
+    color: inherit;
+    background: rgba(255, 255, 255, 0.92);
+    font: inherit;
+    font-weight: 650;
+    cursor: pointer;
+}
+
+.bili-featured-art {
+    margin: 0 4% 0 6px;
+    font-size: clamp(2.5rem, 7vw, 4.5rem);
+    transform: rotate(-10deg);
+}
+
+.bili-featured-nav {
+    position: absolute;
+    right: 14px;
+    bottom: 5px;
+    display: flex;
+}
+
+.bili-featured-nav button {
+    display: grid;
+    place-items: center;
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: transparent;
+    color: inherit;
+    cursor: pointer;
+}
+
+.bili-featured-nav button::after {
+    content: '';
+    width: 8px;
+    height: 8px;
+    border: 1px solid currentColor;
+    border-radius: 50%;
+    background: rgba(255, 255, 255, 0.85);
+}
+
+.bili-featured-nav button[aria-pressed="true"]::after { background: currentColor; }
+
+@media (max-width: 560px) {
+    .bili-featured { min-height: 130px; margin: 8px 8px 0; padding: 16px 14px 25px; }
+    .bili-featured-art { margin-right: 0; }
+}

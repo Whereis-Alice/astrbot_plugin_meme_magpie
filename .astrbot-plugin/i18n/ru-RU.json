@@ -292,7 +292,8 @@
         "Тёмная золотая",
         "Светлая",
         "Пиксельная",
-        "Терминал"
+        "Терминал",
+        "Стиль Bili"
       ]
     },
     "_external_source_section": {
@@ -348,6 +349,11 @@
   },
   "pages": {
     "dashboard": {
+      "search": {
+        "library": "Поиск стикеров…",
+        "pending": "Поиск стикеров на модерации…",
+        "clear": "Очистить поиск"
+      },
       "actions": {
         "edit_approve": "Изменить и одобрить",
         "save_only": "Только сохранить",
@@ -440,10 +446,19 @@
         "light": "Светлая",
         "pixel": "Pixel",
         "terminal": "Terminal",
+        "bili": "Стиль Bili",
         "group_original": "Оригинал",
         "group_game": "Игровой инвентарь",
+        "group_special": "Особые темы",
         "save_hint": "Выбор сохранится как тема по умолчанию.",
         "saved_default": "По умолчанию"
+      },
+      "bili": {
+        "featured": "Подборки стикеров",
+        "library": "Новые стикеры",
+        "popular": "Популярные стикеры",
+        "favorites": "Избранное",
+        "browse": "Смотреть"
       },
       "fields": {
         "category": "Категория",
