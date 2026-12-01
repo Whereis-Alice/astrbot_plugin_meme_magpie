@@ -83,6 +83,7 @@ class TestImageHashes:
             "favorite_only": True,
             "character": "neurosama",
             "work": None,
+            "include_secondary": True,
         }
 
     @pytest.mark.asyncio
@@ -106,6 +107,20 @@ class TestImageHashes:
 
         quart_stub(args={"q": "dog"})
         assert (await api.handle_image_hashes())["hashes"] == ["h2"]
+
+    @pytest.mark.asyncio
+    async def test_secondary_emotion_filter_leaves_primary_and_disk_path_intact(
+        self, quart_stub, tmp_path
+    ):
+        keep = tmp_path / "a.gif"
+        keep.write_bytes(b"x")
+        api = _api(index={
+            str(keep): {"hash": "h1", "category": "happy", "emotions": ["sad"]},
+        })
+
+        quart_stub(args={"category": "sad"})
+        assert (await api.handle_image_hashes())["hashes"] == ["h1"]
+        assert keep.read_bytes() == b"x"
 
 
 class TestPendingIds:
@@ -131,6 +146,39 @@ class TestPendingIds:
         quart_stub(args={})
 
         assert await api.handle_pending_ids() == {"success": True, "ids": [], "total": 0}
+
+
+@pytest.mark.asyncio
+async def test_deleting_category_clears_secondary_without_deleting_its_image(
+    quart_stub, tmp_path
+):
+    categories = tmp_path / "categories"
+    primary_dir = categories / "sad"
+    secondary_dir = categories / "happy"
+    primary_dir.mkdir(parents=True)
+    secondary_dir.mkdir()
+    primary = primary_dir / "primary.gif"
+    secondary = secondary_dir / "secondary.gif"
+    primary.write_bytes(b"sad")
+    secondary.write_bytes(b"happy")
+    db = DatabaseService(tmp_path / "emoji.db")
+    await db.insert_batch([
+        {"path": str(primary), "hash": "h1", "category": "sad"},
+        {"path": str(secondary), "hash": "h2", "category": "happy", "emotions": ["happy", "sad"]},
+    ])
+    api = _api(db=db, base_dir=tmp_path)
+    cfg = api.plugin.plugin_config
+    cfg.categories = ["happy", "sad"]
+    api.plugin.update_config = lambda updates: setattr(cfg, "categories", updates["categories"])
+
+    quart_stub(payload={"key": "sad"})
+    result = await api.handle_delete_category()
+
+    assert result["success"] is True
+    assert result["deleted_files"] == 1
+    assert not primary.exists()
+    assert secondary.read_bytes() == b"happy"
+    assert db.get_emoji(str(secondary))["emotions"] == ["happy"]
 
 
 class TestClearImages:

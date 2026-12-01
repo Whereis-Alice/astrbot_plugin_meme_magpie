@@ -626,6 +626,54 @@ class TestStats:
         )
         assert total == len(db.get_emoji_hashes(category="happy"))
 
+    def test_gallery_filters_and_counts_primary_and_secondary_once(self, db: DatabaseService):
+        asyncio.run(db.update_path("/test/a.gif", {"emotions": ["happy", "sad", "sad"]}))
+        with db._get_connection() as conn:
+            conn.execute(
+                "UPDATE emoji SET emotions_json = ? WHERE path = ?",
+                (" happy, sad ", "/test/b.gif"),
+            )
+
+        images, total, counts = db.get_emojis_paginated(category="sad", include_secondary=True)
+        assert {item["hash"] for item in images} == {"h1", "h2", "h3"}
+        assert total == 3
+        assert counts == {"happy": 2, "sad": 3}
+        assert set(db.get_emoji_hashes(category="sad", include_secondary=True)) == {"h1", "h2", "h3"}
+        assert db.get_emoji_hashes(category="sad") == ["h3"]
+        assert db.get_emoji_hashes(category="sa", include_secondary=True) == []
+        _, filtered_total, filtered_counts = db.get_emojis_paginated(
+            category="sad", search_query="微笑", include_secondary=True
+        )
+        assert filtered_total == 1
+        assert filtered_counts == {"happy": 1, "sad": 1}
+
+    def test_category_move_updates_primary_emotion_and_keeps_secondary(self, db: DatabaseService):
+        asyncio.run(db.update_path("/test/a.gif", {"emotions": ["happy", "sad", "anger"]}))
+        assert asyncio.run(db.move_path("/test/a.gif", "/test/sad/a.gif", "sad"))
+        assert db.get_emoji("/test/sad/a.gif")["emotions"] == ["sad", "anger"]
+        assert set(db.get_emoji_hashes(category="happy", include_secondary=True)) == {"h2"}
+
+        assert asyncio.run(
+            db.move_path("/test/sad/a.gif", "/test/tired/a.gif", "tired", {"emotions": []})
+        )
+        assert db.get_emoji("/test/tired/a.gif")["emotions"] == []
+
+    def test_removing_emotions_keeps_pending_and_secondary_files(self, db: DatabaseService):
+        asyncio.run(db.update_path("/test/a.gif", {"emotions": ["happy", "sad"]}))
+        pending_id = asyncio.run(db.insert_pending({
+            "path": "/pending/a.gif",
+            "hash": "pending",
+            "category": "sad",
+            "emotions": ["sad", "happy"],
+        }))
+
+        assert asyncio.run(db.remove_emotion_labels({"sad"})) == ["/test/a.gif"]
+        assert db.get_emoji("/test/a.gif")["emotions"] == ["happy"]
+        pending = db.get_pending(pending_id)
+        assert pending["path"] == "/pending/a.gif"
+        assert not pending["category"]
+        assert pending["emotions"] == ["happy"]
+
     def test_get_emojis_paginated_includes_favorite_and_usage_fields(
         self, db: DatabaseService
     ):

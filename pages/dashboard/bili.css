@@ -43,6 +43,12 @@
     --bili-banner-text: #69370f;
 }
 
+.bili-featured[data-tone="mint"] {
+    --bili-banner-start: #d9f7ec;
+    --bili-banner-end: #9fdcc7;
+    --bili-banner-text: #134a38;
+}
+
 [data-theme="bili"] .bili-featured h2 {
     margin: 0 0 12px;
     color: inherit;

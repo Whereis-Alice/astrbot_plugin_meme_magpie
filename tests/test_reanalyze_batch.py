@@ -691,6 +691,23 @@ class TestApplyLibraryReanalysis:
         assert outcome["category_changed"] is True
         assert db.move_calls[0][3] == outcome["updates"]
 
+    def test_reanalysis_does_not_restore_deleted_emotion(self, tmp_path):
+        api, db, source = _library_fixture(tmp_path)
+        api.plugin.plugin_config.categories = ["happy", "sad"]
+
+        with pytest.raises(ValueError, match="情绪分类无效"):
+            asyncio.run(
+                api._apply_library_reanalysis(
+                    img_hash="h1",
+                    analysis=_analysis(),
+                    overwrite=False,
+                    auto_category=False,
+                )
+            )
+
+        assert source.exists()
+        assert db.update_calls == []
+
     def test_failed_index_move_rolls_file_back(self, tmp_path):
         api, db, source = _library_fixture(tmp_path)
         db.move_ok = False
@@ -1002,6 +1019,33 @@ class TestNoDescTarget:
 
 
 class TestReanalyzeScanCounts:
+    def test_filtered_semantics_count_matches_selected_targets(self, api_query):
+        index = _index()
+        index["/d/b.png"].update(tags=[], scenes=["高兴"])
+        api = _api(index)
+        calls = []
+
+        def get_hashes(**filters):
+            calls.append(filters)
+            return ["h2", "h3"]
+
+        api.plugin.db_service = types.SimpleNamespace(
+            get_emoji_hashes=get_hashes, get_index_cache_readonly=lambda: index,
+        )
+        api_query(include_semantics="true", category="happy", character="cat", favorite_only="true")
+        preview = asyncio.run(api.handle_reanalyze_scan())
+        items, error = api._collect_reanalyze_targets(
+            target="semantics", hashes=[], limit=None,
+            filters={"category": "happy", "character": "cat", "favorite_only": True},
+        )
+
+        assert preview["semantics"] == 1
+        assert not error
+        assert [item["path"] for item in items] == ["/d/c.png"]
+        assert calls[0] == calls[1]
+        assert calls[1]["favorite_only"] is True
+        assert calls[1]["include_secondary"] is True
+
     def test_counts_both_sides(self, api_query):
         payload = asyncio.run(_desc_api().handle_reanalyze_scan())
         assert payload["success"] is True

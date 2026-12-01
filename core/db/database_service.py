@@ -25,6 +25,11 @@ class DatabaseService:
     """SQLite 数据库服务，管理表情包索引存储。"""
 
     _RELATED_FETCH_CHUNK_SIZE = 400
+    _EMOTION_ARRAY_SQL = (
+        "CASE WHEN json_valid(e.emotions_json) THEN "
+        "CASE WHEN json_type(e.emotions_json) = 'array' THEN e.emotions_json ELSE '[]' END "
+        "ELSE magpie_emotion_array(e.emotions_json) END"
+    )
 
     # 表结构版本，用于迁移检测
     SCHEMA_VERSION = 8
@@ -78,6 +83,9 @@ class DatabaseService:
         conn.execute("PRAGMA cache_size=-8000")  # 8MB cache
         conn.execute("PRAGMA foreign_keys=ON")  # 启用外键约束，支持 CASCADE
         conn.row_factory = sqlite3.Row
+        conn.create_function(
+            "magpie_emotion_array", 1, self._legacy_emotion_array, deterministic=True
+        )
         try:
             yield conn
         finally:
@@ -577,6 +585,57 @@ class DatabaseService:
         if "emotions" in meta:
             return self._dump_emotions_json(meta.get("emotions"))
         return None
+
+    @classmethod
+    def _legacy_emotion_array(cls, value: Any) -> str:
+        return json.dumps(cls._load_emotions_json(value), ensure_ascii=False)
+
+    def _emotions_after_category_change(self, row: sqlite3.Row, category: str) -> str:
+        old_primary = row["category"]
+        labels = [
+            label
+            for label in self._load_emotions_json(row["emotions_json"])
+            if label not in {old_primary, category}
+        ]
+        return json.dumps(list(dict.fromkeys([category, *labels])), ensure_ascii=False)
+
+    async def remove_emotion_labels(self, labels: set[str]) -> list[str]:
+        """Remove deleted labels from both libraries and return changed formal paths."""
+        if not labels:
+            return []
+        async with self._write_lock:
+            return await asyncio.to_thread(self._remove_emotion_labels_sync, labels)
+
+    def _remove_emotion_labels_sync(self, labels: set[str]) -> list[str]:
+        affected = []
+        with self._get_connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                for table in ("emoji", "emoji_pending"):
+                    rows = conn.execute(
+                        f"SELECT path, emotions_json FROM {table} WHERE emotions_json IS NOT NULL"
+                    ).fetchall()
+                    for row in rows:
+                        previous = self._load_emotions_json(row["emotions_json"])
+                        remaining = [label for label in previous if label not in labels]
+                        if remaining == previous:
+                            continue
+                        conn.execute(
+                            f"UPDATE {table} SET emotions_json = ? WHERE path = ?",
+                            (self._dump_emotions_json(remaining), row["path"]),
+                        )
+                        if table == "emoji":
+                            affected.append(row["path"])
+                placeholders = ", ".join("?" for _ in labels)
+                conn.execute(
+                    f"UPDATE emoji_pending SET category = NULL WHERE category IN ({placeholders})",
+                    tuple(labels),
+                )
+                conn.execute("COMMIT")
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+        return affected
 
     def _hydrate_entry(self, entry: dict[str, Any]) -> dict[str, Any]:
         entry["emotions"] = self._load_emotions_json(entry.get("emotions_json"))
@@ -1338,10 +1397,16 @@ class DatabaseService:
             try:
                 conn.execute("BEGIN IMMEDIATE")
                 transaction_started = True
-                row = conn.execute("SELECT 1 FROM emoji WHERE path = ?", (path,)).fetchone()
+                row = conn.execute(
+                    "SELECT category, emotions_json FROM emoji WHERE path = ?", (path,)
+                ).fetchone()
                 if not row:
                     conn.execute("ROLLBACK")
                     return False
+
+                category = scalar_updates.get("category")
+                if category and category != row["category"] and "emotions_json" not in scalar_updates:
+                    scalar_updates["emotions_json"] = self._emotions_after_category_change(row, category)
 
                 if scalar_updates:
                     clauses = ", ".join(f"{field} = ?" for field in scalar_updates)
@@ -1410,6 +1475,11 @@ class DatabaseService:
                     for key, value in updates.items()
                     if key in self._EMOJI_SCALAR_COLUMNS
                 }
+                if "emotions_json" not in scalar:
+                    if "emotions" in updates:
+                        scalar["emotions_json"] = self._dump_emotions_json(updates["emotions"]) or "[]"
+                    elif category != row["category"]:
+                        scalar["emotions_json"] = self._emotions_after_category_change(row, category)
 
                 conn.execute(
                     self._INSERT_EMOJI_SQL,
@@ -1860,6 +1930,7 @@ class DatabaseService:
         favorite_only: bool = False,
         character: str | None = None,
         work: str | None = None,
+        include_secondary: bool = False,
     ) -> tuple[str, list[Any], str, list[Any]]:
         """构建表情表过滤条件，返回 (主查询 WHERE, 主参数, 分类统计 WHERE, 分类统计参数)。
 
@@ -1872,8 +1943,15 @@ class DatabaseService:
         category_count_params: list[Any] = []
 
         if category:
-            where_clauses.append("e.category = ?")
-            params.append(category)
+            if include_secondary:
+                where_clauses.append(
+                    f"(e.category = ? OR EXISTS (SELECT 1 FROM json_each({self._EMOTION_ARRAY_SQL}) j "
+                    "WHERE j.type = 'text' AND trim(j.value) = ?))"
+                )
+                params.extend((category, category))
+            else:
+                where_clauses.append("e.category = ?")
+                params.append(category)
 
         if character == "__none__":
             where_clauses.append("(e.character IS NULL OR e.character = '')")
@@ -1935,6 +2013,8 @@ class DatabaseService:
         favorite_only: bool = False,
         character: str | None = None,
         work: str | None = None,
+        *,
+        include_secondary: bool = False,
     ) -> tuple[list[dict[str, Any]], int, dict[str, int]]:
         """分页获取表情包列表，支持过滤、搜索和排序。
 
@@ -1964,6 +2044,7 @@ class DatabaseService:
                     favorite_only=favorite_only,
                     character=character,
                     work=work,
+                    include_secondary=include_secondary,
                 )
             )
 
@@ -1977,6 +2058,20 @@ class DatabaseService:
                 FROM emoji e {category_count_where_sql}
                 GROUP BY e.category
             """
+            if include_secondary:
+                cat_count_sql = f"""
+                    SELECT category, COUNT(*) AS cnt FROM (
+                        SELECT e.path, e.category FROM emoji e {category_count_where_sql}
+                        UNION
+                        SELECT e.path, trim(j.value) AS category
+                        FROM emoji e, json_each({self._EMOTION_ARRAY_SQL}) j
+                        {category_count_where_sql}
+                        {'AND' if category_count_where_sql else 'WHERE'} j.type = 'text'
+                    )
+                    WHERE category IS NOT NULL AND category != ''
+                    GROUP BY category
+                """
+                category_count_params = category_count_params * 2
             cat_rows = conn.execute(cat_count_sql, category_count_params).fetchall()
             category_counts = {r["category"]: r["cnt"] for r in cat_rows}
 
@@ -2027,6 +2122,8 @@ class DatabaseService:
         favorite_only: bool = False,
         character: str | None = None,
         work: str | None = None,
+        *,
+        include_secondary: bool = False,
     ) -> list[str]:
         """返回当前筛选条件下的全部表情 hash（跨页全选 / 清空筛选结果用）。
 
@@ -2039,6 +2136,7 @@ class DatabaseService:
             favorite_only=favorite_only,
             character=character,
             work=work,
+            include_secondary=include_secondary,
         )
         with self._get_connection() as conn:
             rows = conn.execute(
@@ -2369,6 +2467,13 @@ class DatabaseService:
         new_scenes: Any = None,
     ) -> dict[str, Any] | None:
         with self._get_connection() as conn:
+            if "category" in clean_fields and "emotions_json" not in clean_fields:
+                old_row = conn.execute(
+                    "SELECT category, emotions_json FROM emoji_pending WHERE id = ?", (pending_id,)
+                ).fetchone()
+                category = clean_fields["category"]
+                if old_row is not None and category != old_row["category"]:
+                    clean_fields["emotions_json"] = self._emotions_after_category_change(old_row, category)
             if clean_fields:
                 set_clause = ", ".join(f"{col} = ?" for col in clean_fields.keys())
                 params: list[Any] = list(clean_fields.values()) + [pending_id]

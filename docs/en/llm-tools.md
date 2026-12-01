@@ -6,7 +6,7 @@ Three tools the model can call on its own, no command needed:
 
 | Tool | Purpose |
 |:---|:---|
-| `magpie_search_meme` | Search for candidates and return category, work, character, scenes, scope, use count |
+| `magpie_search_meme` | Search by `query` keywords and an optional `reply` draft. Use `character` to limit results to a character by key or display name |
 | `magpie_send_meme` | Send one of the candidates; failures come back with an explicit reason so the model can retry |
 | `magpie_steal_meme` | Collect an image from the current message; leave `image_ref` empty to take the first image |
 

@@ -318,6 +318,14 @@
     "hint": "单个模型超过此时间仍未响应时切换到下一个模型。取值范围 1～600 秒。",
     "slider": {"min": 1, "max": 600, "step": 1}
   },
+  "vision_thinking_effort": {
+    "description": "视觉模型思考强度",
+    "type": "string",
+    "options": ["", "low", "medium", "high"],
+    "labels": ["跟随提供商", "低", "中", "高"],
+    "default": "",
+    "hint": "支持 reasoning_effort 的 OpenAI 兼容视觉模型可使用此设置。留空沿用提供商配置。"
+  },
   "enable_embedding_search": {
     "description": "启用嵌入向量检索",
     "type": "bool",

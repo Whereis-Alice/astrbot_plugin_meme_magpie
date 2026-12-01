@@ -465,6 +465,23 @@ def test_single_model_signature_preserves_existing_cache_keys(tmp_path):
     assert asyncio.run(processor._resolve_vision_model_signature()) == "legacy"
 
 
+def test_vision_effort_updates_request_and_cache_signature(tmp_path):
+    processor, llm, _current, _framework, path = _make_processor(tmp_path, provider="first")
+    config = processor._vlm_call_service.plugin_config
+
+    async def run():
+        assert await processor._resolve_vision_model_signature() == "first"
+        config.vision_thinking_effort = "low"
+        assert await processor._resolve_vision_model_signature() != "first"
+        await processor._vlm_call_service._llm_generate_with_image_compat("first", "test", str(path))
+        assert llm.call_args.kwargs["reasoning_effort"] == "low"
+        config.vision_thinking_effort = ""
+        await processor._vlm_call_service._llm_generate_with_image_compat("first", "test", str(path))
+        assert "reasoning_effort" not in llm.call_args.kwargs
+
+    asyncio.run(run())
+
+
 def test_changing_fallback_order_changes_cache_signature(tmp_path):
     processor, _llm, _current, _framework, _path = _make_processor(
         tmp_path, providers=["first", "second"]

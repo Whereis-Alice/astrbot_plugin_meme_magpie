@@ -795,6 +795,7 @@ class Main(Star):
         *,
         limit: int = 5,
         idx: dict | None = None,
+        character: str = "",
     ):
         """委托给 MemeSelector.smart_search。"""
         if idx is None:
@@ -804,7 +805,10 @@ class Main(Star):
                 else {}
             )
 
-        return await self.meme_selector.smart_search(query, limit=limit, idx=idx, event=event)
+        options = {"character": character} if character else {}
+        return await self.meme_selector.smart_search(
+            query, limit=limit, idx=idx, event=event, **options
+        )
 
     async def search_meme_candidates(
         self,
@@ -827,11 +831,15 @@ class Main(Star):
         return self.meme_selector.find_similar_categories(query, top_n)
 
     @filter.llm_tool(name=SEARCH_MEME_TOOL_NAME)
-    async def search_meme(self, event: AstrMessageEvent, query: str):
+    async def search_meme(
+        self, event: AstrMessageEvent, query: str = "", reply: str = "", character: str = ""
+    ):
         """从插件索引中搜索表情包候选；不要直接浏览表情库目录或发送本地文件。
 
         Args:
             query(string): 2-8 个检索关键词。优先写图上文字、角色名、画面或语气，例如“猫猫 震惊 怎么会这样”。
+            reply(string): 可选，准备发给用户的原句，用于匹配台词和语气。
+            character(string): 可选，只搜索指定角色，可填角色键或显示名。
 
         使用建议：
         - 这是从表情库选图的唯一入口；不要使用文件、终端或通用消息工具绕过它
@@ -846,7 +854,13 @@ class Main(Star):
         根据候选的图上文字、角色和描述选择最贴合的一张，然后调用 magpie_send_meme；不要猜测或传递文件路径。
         """
         event = unwrap_event(event)
-        query = str(query or "").strip()
+        character = str(character or "").strip()[:80]
+        query = " ".join(
+            text for text in (
+                str(query or "").strip()[:300],
+                str(reply or "").strip()[:500],
+            ) if text
+        ) or character
         logger.info(f"[Tool] LLM 搜索表情包: {query}")
 
         turn_state = self._emoji_turn_state(event)
@@ -854,7 +868,7 @@ class Main(Star):
         try:
             turn_state.set_candidates([])
             if not query:
-                yield "搜索失败：缺少 query 参数。请传入你当前心情词，例如：开心、无语、尴尬、感谢。"
+                yield "搜索失败：请提供检索关键词、准备发送的回复或角色名。"
                 return
 
             if not self.is_send_enabled_for_event(event):
@@ -868,12 +882,15 @@ class Main(Star):
                 await self.index_manager.load_index()
                 idx = self.db_service.get_index_cache_readonly()
 
-            # smart_search 已内置关键词映射和模糊匹配（阈值0.4）
+            options = {"character": character} if character else {}
             results = await self._search_meme_candidates(
-                event, query, limit=self.MAX_SEARCH_RESULTS, idx=idx
+                event, query, limit=self.MAX_SEARCH_RESULTS, idx=idx, **options
             )
 
             if not results:
+                if character:
+                    yield f"未找到「{character}」的贴合表情。请核对角色名或补充要表达的语气。"
+                    return
                 similar = self._find_similar_categories(query, top_n=3)
                 suggestion = f"未找到与'{query}'匹配的表情包。"
                 if similar:
@@ -890,8 +907,8 @@ class Main(Star):
             result_lines = [f"找到 {len(results)} 个匹配的表情包：\n"]
             candidate_created_at = time.time()
 
-            for i, (path, desc, emotion, tags) in enumerate(results):
-                if os.path.exists(path):
+            for path, desc, emotion, tags in results:
+                if os.path.isfile(path):
                     meta = idx.get(path, {}) if isinstance(idx, dict) else {}
                     raw_scenes = meta.get("scenes", None) if isinstance(meta, dict) else None
                     if not raw_scenes:
@@ -999,8 +1016,12 @@ class Main(Star):
                 return
 
             try:
+                if isinstance(emoji_id, bool) or (
+                    isinstance(emoji_id, float) and not emoji_id.is_integer()
+                ):
+                    raise ValueError("integer candidate id required")
                 emoji_id = int(emoji_id)
-            except Exception:
+            except (TypeError, ValueError, OverflowError):
                 yield f"发送失败：reason=invalid_id。编号 {emoji_id} 无法解析为整数，请输入有效的数字编号。"
                 return
 
@@ -1033,9 +1054,13 @@ class Main(Star):
                 return
             sent_as_sticker = send_mode == "telegram_sticker"
 
-            await self.meme_selector.record_emoji_usage(path, trigger="llm_tool")
-            await self._mark_auto_emoji_sent(event)
+            turn_state.set_candidates([])
             turn_state.mark_active_sent()
+            await self._mark_auto_emoji_sent(event)
+            try:
+                await self.meme_selector.record_emoji_usage(path, trigger="llm_tool")
+            except Exception:
+                logger.warning("[Tool] 已发送表情包，但使用统计更新失败", exc_info=True)
 
             mode_desc = "Telegram贴纸" if sent_as_sticker else "图片"
             success_msg = f"发送成功（{mode_desc}）。\n\n你发送的表情包：\n- 编号：{emoji_id}\n- 分类：{emotion}\n- 描述：{desc}"
@@ -1473,10 +1498,10 @@ class Main(Star):
     @filter.platform_adapter_type(PlatformAdapterType.ALL)
     async def on_message(self, event: AstrMessageEvent):
         """消息监听：偷取消息中的图片并分类存储。"""
-        # 每条新消息到达时重置回合状态，防止上一轮的标记影响当前对话
-        if getattr(self, "auto_meme_cancel_on_new_message", True):
-            self._cancel_pending_auto_emoji(event)
-        self._emoji_sender_engine.reset_turn_state(event)
+        if self._emoji_sender_engine.is_new_message_turn(event):
+            if getattr(self, "auto_meme_cancel_on_new_message", True):
+                self._cancel_pending_auto_emoji(event)
+            self._emoji_sender_engine.reset_turn_state(event)
         event_handler = self._get_event_handler(
             log_message="[MemeThief] event_handler 未初始化，跳过消息处理",
             log_level="debug",
@@ -1567,16 +1592,23 @@ class Main(Star):
         result = event.get_result()
         if result is None:
             return False
+        engine = self._emoji_sender_engine
+        if engine.is_command_event(event):
+            return False
         streaming_final = self._streaming_final_result(result)
         if not streaming_final and not result.is_llm_result():
+            state = self._emoji_turn_state(event)
+            if state.passive_reply is not None:
+                state.passive_reply = ""
             return False
         if any(isinstance(comp, MessageImage) for comp in getattr(result, "chain", [])):
             return False
         turn_state = self._emoji_turn_state(event)
         if turn_state.is_active_sent() or turn_state.delivery_uncertain:
             return False
-        text = result.get_plain_text() or ""
-        if not text.strip():
+        plain_text = (result.get_plain_text() or "").strip()
+        text = plain_text or engine.get_voice_reply_text(result)
+        if not text:
             return False
 
         turn_allowed = await self._resolve_auto_emoji_turn_permission(event)
@@ -1585,8 +1617,9 @@ class Main(Star):
         if self._should_skip_auto_emoji_by_gate(text):
             return False
 
-        if not self._claim_auto_emoji_turn(event):
+        if not engine.is_new_message_turn(event) or not self._claim_auto_emoji_turn(event):
             return False
+        turn_state.passive_reply = text
         user_message = ""
         try:
             user_message = event.get_message_str() or ""
@@ -1594,7 +1627,9 @@ class Main(Star):
             pass
 
         if self._auto_meme_delivery_mode() == "attach":
-            if streaming_final:
+            if not plain_text:
+                logger.debug("[MemeThief] 语音回复使用独立消息发表情")
+            elif streaming_final:
                 # 流式回复的正文早就发出去了，这时候往 chain 里塞图片没人会读
                 logger.debug(
                     "[MemeThief] 流式输出已把回复发完，attach 模式让位给独立消息模式"

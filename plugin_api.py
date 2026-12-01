@@ -49,7 +49,7 @@ class PluginAPI:
     BATCH_MAX_RESULTS_KEPT = 2000
     # 单次批量重新识别的硬上限，避免误点「全部」后排出十万级任务。
     REANALYZE_MAX_ITEMS = 5000
-    REANALYZE_TARGETS = frozenset({"selected", "missing", "no_desc", "all"})
+    REANALYZE_TARGETS = frozenset({"selected", "missing", "no_desc", "semantics", "all"})
     # 重新识别的作用范围：已入库表情库 / 待审核池。
     REANALYZE_SCOPES = frozenset({"library", "pending"})
     # 重新识别时允许模型回填的字段。分类要走文件移动和主键迁移，
@@ -375,6 +375,12 @@ class PluginAPI:
     def _split_csv(values: Any) -> list[str]:
         return normalize_label_list(values, allow_duplicates=True, csv_only=True)
 
+    def _validate_emotion_labels(self, labels: list[str]) -> None:
+        known = set(self._get_category_keys())
+        invalid = sorted(set(labels) - known) if known else []
+        if invalid:
+            raise ValueError("情绪分类无效，请重新选择：" + "、".join(invalid))
+
     @staticmethod
     def _split_scenes(scene_raw: Any) -> list[str]:
         return normalize_label_list(scene_raw)
@@ -646,6 +652,7 @@ class PluginAPI:
                 "source_url": meta.get("source_url"),
                 "original_name": meta.get("original_name"),
                 "overlay_text": str(meta.get("overlay_text", "") or ""),
+                "emotions": self._split_csv(meta.get("emotions", [])),
                 "character": str(meta.get("character", "") or ""),
                 "work": str(meta.get("work", "") or ""),
                 # 外部源导入的图会带 source/retention_class，前端据此打标并说明"不参与容量淘汰"
@@ -855,6 +862,7 @@ class PluginAPI:
                     favorite_only=favorite_only,
                     character=character_filter or None,
                     work=work_filter or None,
+                    include_secondary=True,
                 )
                 images = [
                     item for item in (self._build_image_item(i["path"], i) for i in raw) if item
@@ -887,11 +895,12 @@ class PluginAPI:
                     continue
                 if search and not self._item_matches_search(item, search):
                     continue
-                cat = item["category"]
-                cat_counts[cat] = cat_counts.get(cat, 0) + 1
-                if cat_filter and item["category"] != cat_filter:
-                    continue
                 if favorite_only and not item.get("is_favorite"):
+                    continue
+                labels = {item["category"], *item["emotions"]}
+                for cat in labels:
+                    cat_counts[cat] = cat_counts.get(cat, 0) + 1
+                if cat_filter and cat_filter not in labels:
                     continue
                 item_character = str(item.get("character", "") or "")
                 if character_filter == "__none__" and item_character:
@@ -959,6 +968,7 @@ class PluginAPI:
                     favorite_only=favorite_only,
                     character=character_filter or None,
                     work=work_filter or None,
+                    include_secondary=True,
                 )
                 return jsonify({"success": True, "hashes": hashes, "total": len(hashes)})
 
@@ -972,7 +982,7 @@ class PluginAPI:
                     continue
                 if search and not self._item_matches_search(item, search):
                     continue
-                if cat_filter and item["category"] != cat_filter:
+                if cat_filter and cat_filter not in {item["category"], *item["emotions"]}:
                     continue
                 if favorite_only and not item.get("is_favorite"):
                     continue
@@ -1492,6 +1502,7 @@ class PluginAPI:
                 "source_url": row.get("source_url"),
                 "original_name": row.get("original_name"),
                 "overlay_text": str(row.get("overlay_text", "") or ""),
+                "emotions": self._split_csv(row.get("emotions", [])),
                 "character": str(row.get("character", "") or ""),
                 "work": str(row.get("work", "") or ""),
                 "retention_class": str(row.get("retention_class") or "native"),
@@ -1827,11 +1838,18 @@ class PluginAPI:
                 fields["work"] = self._normalize_work(data.get("work"))
             if "overlay_text" in data:
                 fields["overlay_text"] = str(data.get("overlay_text") or "").strip()
+            if "emotions" in data:
+                fields["emotions"] = normalize_label_list(data["emotions"], csv_only=True)
 
             if not fields:
                 return jsonify({"success": False, "error": "没有可更新字段"})
 
-            updated = await db.update_pending(pending_id, fields)
+            async with self._category_move_lock:
+                labels = fields.get("emotions", [])
+                if "category" in fields:
+                    labels = [fields["category"], *labels]
+                self._validate_emotion_labels(labels)
+                updated = await db.update_pending(pending_id, fields)
             if not updated:
                 return jsonify(
                     {"success": False, "error": "pending 不存在"}
@@ -1904,7 +1922,7 @@ class PluginAPI:
             if not img_hash:
                 return jsonify({"success": False, "error": "缺少 hash"})
 
-            new_cat = data.get("category")
+            new_cat = str(data.get("category") or "").strip()
             new_tags = data.get("tags")
             new_desc = data.get("desc")
             new_scenes = data.get("scenes", data.get("scene"))
@@ -1929,7 +1947,7 @@ class PluginAPI:
             if new_overlay is not None:
                 updates["overlay_text"] = str(new_overlay or "").strip()
             if new_emotions is not None:
-                updates["emotions"] = self._split_csv(new_emotions)
+                updates["emotions"] = normalize_label_list(new_emotions, csv_only=True)
             if new_character is not None:
                 updates["character"] = self._normalize_character_key(str(new_character or ""))
             if new_work is not None:
@@ -1945,6 +1963,7 @@ class PluginAPI:
                 # 单张编辑也可能和批量任务并发。移动前重新按 hash 定位，
                 # 并和所有 categories/ 移动入口共用同一把锁。
                 async with self._category_move_lock:
+                    self._validate_emotion_labels([new_cat, *updates.get("emotions", [])])
                     found = self._find_index_entry_by_hash(str(img_hash))
                     if not found:
                         return jsonify({"success": False, "error": "Image not found"})
@@ -1996,12 +2015,14 @@ class PluginAPI:
                             return jsonify(
                                 {"success": False, "error": "Update index failed"}
                             )
-                        if updates.keys() & {"character", "work", "overlay_text"}:
+                        if updates.keys() & {*self.REANALYZE_FIELDS, "character", "work"}:
                             await self._refresh_embedding_for_path(target)
             elif updates:
-                if not await self._update_index_path(target, updates):
-                    return jsonify({"success": False, "error": "Update index failed"})
-                if updates.keys() & {"character", "work", "overlay_text"}:
+                async with self._category_move_lock:
+                    self._validate_emotion_labels(updates.get("emotions", []))
+                    if not await self._update_index_path(target, updates):
+                        return jsonify({"success": False, "error": "Update index failed"})
+                if updates.keys() & {*self.REANALYZE_FIELDS, "character", "work"}:
                     await self._refresh_embedding_for_path(target)
             return jsonify({"success": True})
         except Exception as e:
@@ -2207,6 +2228,7 @@ class PluginAPI:
                         favorite_only=favorite_only,
                         character=character or None,
                         work=work or None,
+                        include_secondary=True,
                     )
                 )
                 if not hashes:
@@ -2941,6 +2963,21 @@ class PluginAPI:
         """
         return not str(meta.get("desc") or "").strip()
 
+    def _semantic_reanalyze_hashes(self, filters) -> set[str]:
+        """Use the library's filters for both the preview count and the task."""
+        return set(self._db.get_emoji_hashes(
+            category=str(filters.get("category") or "") or None,
+            search_query=str(filters.get("q") or "").lower() or None,
+            favorite_only=str(filters.get("favorite_only") or "").lower() == "true",
+            character=str(filters.get("character") or "") or None,
+            work=str(filters.get("work") or "") or None,
+            include_secondary=True,
+        ))
+
+    @classmethod
+    def _needs_semantics(cls, meta: dict) -> bool:
+        return cls._missing_description(meta) or not (meta.get("tags") or meta.get("scenes"))
+
     def _collect_reanalyze_targets(
         self,
         *,
@@ -2949,6 +2986,7 @@ class PluginAPI:
         limit: int | None,
         scope: str = "library",
         ids: list[Any] | None = None,
+        filters: dict | None = None,
     ) -> tuple[list[dict], str]:
         """按目标范围挑出要重跑识别的条目，返回 (待办列表, 错误信息)。
 
@@ -2958,6 +2996,8 @@ class PluginAPI:
         scope="pending" 时改为在待审核池里挑，selected 用 pending id。
         """
         if scope == "pending":
+            if target == "semantics":
+                return [], "当前筛选补语义仅用于正式图库"
             return self._collect_pending_reanalyze_targets(
                 target=target, ids=ids or [], limit=limit
             )
@@ -2974,12 +3014,19 @@ class PluginAPI:
                 if isinstance(meta, dict) and str(meta.get("hash", "")) in wanted:
                     picked.append((path, meta))
         else:
+            semantic_hashes = (
+                self._semantic_reanalyze_hashes(filters or {}) if target == "semantics" else None
+            )
             for path, meta in index.items():
                 if not isinstance(meta, dict):
                     continue
                 if target == "missing" and not self._needs_reanalysis(meta):
                     continue
                 if target == "no_desc" and not self._missing_description(meta):
+                    continue
+                if semantic_hashes is not None and (
+                    meta.get("hash") not in semantic_hashes or not self._needs_semantics(meta)
+                ):
                     continue
                 picked.append((path, meta))
             picked.sort(key=lambda kv: str(kv[1].get("created_at", "")))
@@ -3095,6 +3142,13 @@ class PluginAPI:
                 "pending_missing": pending_missing,
                 "pending_no_desc": pending_no_desc,
             }
+            if request.args.get("include_semantics") == "true" and hasattr(db, "get_emoji_hashes"):
+                eligible = self._semantic_reanalyze_hashes(request.args)
+                payload["semantics"] = sum(
+                    1 for meta in index.values()
+                    if isinstance(meta, dict) and meta.get("hash") in eligible
+                    and self._needs_semantics(meta)
+                )
             payload.update(self._batch_throttle_defaults())
             payload["max_items"] = self.REANALYZE_MAX_ITEMS
             return jsonify(payload)
@@ -3198,12 +3252,14 @@ class PluginAPI:
                 limit=self._optional_int(data.get("limit")),
                 scope=scope,
                 ids=list(data.get("ids") or []),
+                filters=data.get("filters") if isinstance(data.get("filters"), dict) else None,
             )
             if error:
                 return jsonify({"success": False, "error": error})
 
-            overwrite = bool(data.get("overwrite"))
-            auto_category = scope == "library" and bool(data.get("auto_category"))
+            can_replace = target != "semantics"
+            overwrite = can_replace and bool(data.get("overwrite"))
+            auto_category = can_replace and scope == "library" and bool(data.get("auto_category"))
             concurrency = self._optional_int(data.get("concurrency"))
             rpm = self._optional_int(data.get("rpm"))
 
@@ -3380,6 +3436,10 @@ class PluginAPI:
                 and suggested_category
                 and suggested_category != current_category
             )
+            labels = updates.get("emotions", [])
+            if category_changed:
+                labels = [suggested_category, *labels]
+            self._validate_emotion_labels(labels)
             final_path = current_path
 
             if category_changed:
@@ -3499,25 +3559,26 @@ class PluginAPI:
             if kind == "pending":
                 # 待审核记录里的分类只是一个字段，改它不涉及移动文件，可以顺手修正。
                 # 写回前重新读当前行，避免任务排队期间的人工修改被旧快照覆盖。
-                current = (
-                    self._db.get_pending(pending_id)
-                    if self._db and hasattr(self._db, "get_pending")
-                    else None
-                )
-                if not current:
-                    raise RuntimeError("待审核记录已不存在")
-                meta = current
-                updates = self._merge_reanalysis(meta, analysis, overwrite=overwrite)
-                updates.update(
-                    self._merge_reanalysis(
-                        meta, analysis, overwrite=overwrite, fields=("category",)
+                async with self._category_move_lock:
+                    current = (
+                        self._db.get_pending(pending_id)
+                        if self._db and hasattr(self._db, "get_pending")
+                        else None
                     )
-                )
-                if updates:
-                    # 待审核记录不建向量：它还没进正式库，审核通过时会统一建
-                    if not self._db or not await self._db.update_pending(
-                        pending_id, updates
-                    ):
+                    if not current:
+                        raise RuntimeError("待审核记录已不存在")
+                    meta = current
+                    updates = self._merge_reanalysis(meta, analysis, overwrite=overwrite)
+                    updates.update(
+                        self._merge_reanalysis(
+                            meta, analysis, overwrite=overwrite, fields=("category",)
+                        )
+                    )
+                    labels = updates.get("emotions", [])
+                    if "category" in updates:
+                        labels = [updates["category"], *labels]
+                    self._validate_emotion_labels(labels)
+                    if updates and not await self._db.update_pending(pending_id, updates):
                         raise RuntimeError("写入待审核记录失败")
             else:
                 outcome = await self._apply_library_reanalysis(
@@ -3958,19 +4019,39 @@ class PluginAPI:
             if len({key.casefold() for key in keys}) != len(keys):
                 return jsonify({"success": False, "error": "分类 key 不能存在大小写重名"})
 
-            self.plugin.update_config({"categories": keys})
+            async with self._category_move_lock:
+                removed = set(self._get_category_keys()) - set(keys)
+                self.plugin.update_config({"categories": keys})
+                if self._get_category_keys() != keys:
+                    raise RuntimeError("分类配置保存失败")
 
-            cur_info = dict(getattr(self._cfg, "category_info", {}) or {})
-            self._cfg.category_info = {k: cur_info.get(k, {}) for k in keys}
-            self._cfg.category_info.update(info)
-            self._cfg.ensure_category_dirs(keys)
-            self._cfg.save_category_info()
+                cur_info = dict(getattr(self._cfg, "category_info", {}) or {})
+                self._cfg.category_info = {k: cur_info.get(k, {}) for k in keys}
+                self._cfg.category_info.update(info)
+                self._cfg.ensure_category_dirs(keys)
+                self._cfg.save_category_info()
+                affected = await self._remove_category_emotions(removed)
+            for path in affected:
+                await self._refresh_embedding_for_path(path)
             return jsonify({"success": True, "categories": keys})
         except Exception as e:
             logger.error(f"更新分类失败: {e}", exc_info=True)
             return jsonify({"success": False, "error": str(e)})
 
     async def handle_delete_category(self):
+        async with self._category_move_lock:
+            return await self._delete_category()
+
+    async def _remove_category_emotions(self, removed: set[str]) -> list[str]:
+        db = self._db
+        if not removed or db is None:
+            return []
+        affected = await db.remove_emotion_labels(removed)
+        if affected:
+            self._invalidate_bm25()
+        return affected
+
+    async def _delete_category(self):
         try:
             data = await request.get_json() or {}
             key = str(data.get("key", "")).strip()
@@ -4013,18 +4094,24 @@ class PluginAPI:
             if deleted_paths:
                 await self._delete_index_paths(deleted_paths)
 
-            cat_dir = category_path(self._data_dir / "categories", key)
-            try:
-                if cat_dir.exists():
-                    await asyncio.to_thread(shutil.rmtree, cat_dir, True)
-            except Exception as e:
-                logger.warning(f"删除分类目录失败: {cat_dir}, {e}")
+            if any(
+                isinstance(meta, dict) and meta.get("category") == key
+                for meta in self._get_index().values()
+            ):
+                raise RuntimeError("分类中仍有未能删除的图片，已保留分类")
+            if cat_dir.exists():
+                await asyncio.to_thread(cat_dir.rmdir)
 
             if key in getattr(self._cfg, "category_info", {}):
                 del self._cfg.category_info[key]
                 self._cfg.save_category_info()
 
             self.plugin.update_config({"categories": updated})
+            if self._get_category_keys() != updated:
+                raise RuntimeError("分类配置保存失败")
+            affected = await self._remove_category_emotions({key})
+            for path in affected:
+                await self._refresh_embedding_for_path(path)
 
             return jsonify(
                 {"success": True, "deleted": key, "categories": updated, "deleted_files": deleted}

@@ -1,6 +1,8 @@
 """语义检索：VLM 新字段、查询改写、嵌入文档拼接。"""
 
+import asyncio
 import types
+from unittest.mock import patch
 
 from core.processing.classification_parser import ClassificationParser
 from core.processing.natural_emotion_analyzer import (
@@ -10,6 +12,46 @@ from core.processing.natural_emotion_analyzer import (
 from core.processing.semantic_schema import build_meme_search_text
 from core.search.embedding_service import EmbeddingService
 from core.search.meme_smart_select_service import MemeSmartSelectService
+
+
+def test_original_reply_punctuation_ranks_relevant_secondary_emotions_only():
+    event = object()
+    turn_state = types.SimpleNamespace(passive_reply="猫怎么又在玩红球？？")
+    plugin = types.SimpleNamespace(_emoji_turn_state=lambda _: turn_state)
+    service = MemeSmartSelectService(plugin_instance=plugin)
+    index = {
+        "happy.png": {"category": "happy", "overlay_text": "红球"},
+        "surprised.png": {"category": "surprised", "emotions": ["confused"], "overlay_text": "红球"},
+        "unrelated.png": {"category": "confused"},
+    }
+
+    async def recall(*_):
+        return list(index), {}
+
+    service._recall_candidate_paths = recall
+    service._selector = types.SimpleNamespace(
+        _get_index=lambda: index,
+        _get_category_from_data=lambda data: data["category"],
+        _prepare_entry_text_features=lambda *_: ("", set(), set(), set(), set()),
+        _canon_path=lambda path: path,
+        _calculate_recent_penalty=lambda *_: 0.0,
+        _update_recent_usage=lambda *_: None,
+    )
+    recalled = []
+
+    def pick_first(candidates, **_):
+        recalled.extend(candidate[0] for candidate in candidates)
+        return candidates[:1]
+
+    # The analyzer's rewritten query has no question marks. The original reply still supplies them.
+    with (
+        patch("core.search.meme_smart_select_service.random.uniform", return_value=0.0),
+        patch("core.search.meme_smart_select_service.random.choices", side_effect=pick_first),
+    ):
+        selected = asyncio.run(service._select_emoji_smart_impl("", "猫在玩红球", event=event))
+
+    assert selected == "surprised.png"
+    assert recalled == ["surprised.png", "happy.png"]
 
 
 def test_parser_reads_overlay_and_emotions():

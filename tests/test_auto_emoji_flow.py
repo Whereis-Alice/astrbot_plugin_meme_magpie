@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock
 
 from astrbot_plugin_meme_magpie.core.events.emoji_delivery import EmojiDeliveryUncertain
 from astrbot_plugin_meme_magpie.core.events.meme_sender_engine import MemeSenderEngine
+from astrbot_plugin_meme_magpie.core.search.punctuation_emotion import punctuation_emotion_weights
 
 
 def _install_stubs() -> str:
@@ -401,6 +402,44 @@ class AutoEmojiFlowTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(handled)
         self.assertEqual(scheduled, [])
 
+    async def test_search_tool_accepts_reply_and_character(self):
+        main = _build_main(0.0)
+        main.db_service = types.SimpleNamespace(
+            count_total=lambda: 1, get_index_cache_readonly=lambda: {__file__: {}},
+        )
+        main._search_meme_candidates = AsyncMock(
+            return_value=[(__file__, "猫猫探头", "confused", "疑问")]
+        )
+        event = DummyEvent()
+
+        results = [result async for result in main.search_meme(
+            event, reply="怎么回事？", character="猫猫",
+        )]
+
+        self.assertIn("[1] 分类：confused", results[0])
+        args = main._search_meme_candidates.await_args
+        self.assertEqual(args.args[1], "怎么回事？")
+        self.assertEqual(args.kwargs["character"], "猫猫")
+
+    async def test_send_tool_rejects_non_integer_and_consumes_successful_candidate(self):
+        main = _build_main(1.0)
+        event = DummyEvent()
+        state = main._emoji_turn_state(event)
+        state.set_candidates([{"path": __file__, "desc": "猫猫探头", "emotion": "confused"}])
+        main.meme_selector = types.SimpleNamespace(
+            is_path_allowed_for_event=lambda *_: True,
+            send_emoji_message=AsyncMock(return_value="base64_image"),
+            record_emoji_usage=AsyncMock(side_effect=RuntimeError("write failed")),
+        )
+
+        for invalid in (True, 1.5):
+            replies = [reply async for reply in main.send_meme(event, invalid)]
+            self.assertIn("invalid_id", replies[0])
+        sent = [reply async for reply in main.send_meme(event, 1.0)]
+        self.assertIn("发送成功", sent[0])
+        self.assertEqual(state.get_candidates(), [])
+        main.meme_selector.send_emoji_message.assert_awaited_once()
+
     async def test_uncertain_qq_delivery_skips_retry_and_passive_meme(self):
         main = _build_main(1.0)
         event = DummyEvent("这是一段应正常发送的文字")
@@ -560,6 +599,82 @@ class AutoEmojiFlowTests(unittest.IsolatedAsyncioTestCase):
         await engine.async_analyze_and_send_emoji(event, "", ["开心"])
 
         self.assertEqual(sent_calls, [])
+
+    def test_repeated_question_is_not_an_intent_gate(self):
+        engine = MemeSenderEngine(types.SimpleNamespace())
+        self.assertFalse(engine.should_skip_auto_emoji_by_gate("怎么会这样？？"))
+        self.assertTrue(engine.should_skip_auto_emoji_by_gate("？？？？"))
+        self.assertTrue(engine.should_skip_auto_emoji_by_gate("抱歉，连接失败？？"))
+        sentence = '> 引用？！\n这里怎么样？？ `!` https://example.test/x?! 「也太离谱！」'
+        self.assertEqual(punctuation_emotion_weights(sentence), {"confused": 0.06})
+
+    async def test_tts_replacement_keeps_passive_meme_but_plugin_result_does_not(self):
+        main = _build_main(1.0)
+        engine = main._emoji_sender_engine
+        original_text = "这句等一下就转成语音"
+        event = DummyEvent(original_text)
+        sent_calls = _stub_sender_engine(engine)
+
+        def replace_with_voice(*_):
+            event.get_result().chain = [types.SimpleNamespace(type="record", file="reply.wav")]
+            return 0
+
+        engine.get_meme_send_delay = replace_with_voice
+        await engine.async_analyze_and_send_emoji(event, original_text, ["开心"])
+        self.assertEqual(sent_calls, [(["开心"], "查询词")])
+
+        event = DummyEvent(original_text)
+        plugin_result = DummyResult("另一个插件的状态消息")
+        plugin_result.is_llm_result = lambda: False
+
+        def replace_with_plugin_result(*_):
+            event.set_result(plugin_result)
+            return 0
+
+        sent_calls.clear()
+        engine.get_meme_send_delay = replace_with_plugin_result
+        await engine.async_analyze_and_send_emoji(event, original_text, ["开心"])
+        self.assertEqual(sent_calls, [])
+
+    async def test_replayed_or_non_user_event_cannot_cancel_pending_meme(self):
+        main = _build_main(1.0)
+        main._get_event_handler = lambda **_: types.SimpleNamespace(on_message=AsyncMock())
+        engine = main._emoji_sender_engine
+
+        def event(message_id, *, post_type="message", sender="user"):
+            current = DummyEvent("怎么会这样？？")
+            current.message_obj = types.SimpleNamespace(
+                message_id=message_id, raw_message={"post_type": post_type},
+                sender=types.SimpleNamespace(user_id=sender), self_id="bot",
+            )
+            return current
+
+        original = event("1")
+        engine.emoji_turn_state(original).passive_reply = "怎么会这样？？"
+        pending = asyncio.create_task(asyncio.Event().wait())
+        engine.schedule_auto_emoji_task(original, pending)
+        try:
+            for ignored in (
+                original, event("1"), event("2", post_type="notice"),
+                event("3", sender="bot"), event("4", post_type="message_sent"),
+            ):
+                await main.on_message(ignored)
+                self.assertFalse(pending.cancelling())
+            self.assertFalse(await main._prepare_emoji_response(event("1")))
+            self.assertEqual(engine.emoji_turn_state(original).passive_reply, "怎么会这样？？")
+
+            await main.on_message(event("5"))
+            self.assertTrue(pending.cancelling())
+        finally:
+            pending.cancel()
+            await asyncio.gather(pending, return_exceptions=True)
+
+    async def test_command_result_cannot_start_passive_meme(self):
+        main = _build_main(1.0)
+        event = DummyEvent("这段文字来自指令")
+        event.set_extra("handlers_parsed_params", {"test.command": {}})
+        self.assertFalse(await main._prepare_emoji_response(event))
+        self.assertFalse(main._emoji_turn_state(event).is_auto_claimed())
 
     def test_tool_documentation_uses_exposed_names(self):
         search_doc = Main.search_meme.__doc__ or ""

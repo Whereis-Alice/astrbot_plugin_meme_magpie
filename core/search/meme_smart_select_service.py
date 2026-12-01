@@ -14,6 +14,7 @@ from astrbot.api.message_components import Image as MessageImage
 from ..events.emoji_delivery import EmojiDeliveryUncertain, send_qq_image_as_sticker
 from ..events.event_context import get_event_platform_name, unwrap_event
 
+from .punctuation_emotion import punctuation_emotion_weights
 from .text_similarity import calculate_hybrid_similarity, tokenize_for_bm25, _extract_words
 from .embedding_service import EmbeddingService
 
@@ -267,6 +268,10 @@ class MemeSmartSelectService:
             allowed_categories = {
                 item for item in (candidate_categories or [category]) if item
             }
+            get_turn_state = getattr(self.plugin, "_emoji_turn_state", None)
+            turn_state = get_turn_state(event) if event is not None and callable(get_turn_state) else None
+            reply_text = getattr(turn_state, "passive_reply", None) or ""
+            punctuation_weights = punctuation_emotion_weights(reply_text, list(allowed_categories))
             candidates = []
             low_score_candidates = []
             context_lower = context_text.lower()
@@ -408,7 +413,11 @@ class MemeSmartSelectService:
                 canon_path = self._canon_path(file_path)
                 history_penalty = self._calculate_recent_penalty(entry_category, canon_path)
 
-                final_score = max(0.0, base_score + diversity_bonus - history_penalty)
+                punctuation_bonus = max(
+                    (punctuation_weights.get(emotion, 0.0) for emotion in entry_emotions | {entry_category}),
+                    default=0.0,
+                )
+                final_score = max(0.0, base_score + diversity_bonus + punctuation_bonus - history_penalty)
                 if final_score > 0.1:
                     candidates.append(
                         (
@@ -484,18 +493,30 @@ class MemeSmartSelectService:
         limit: int = 1,
         idx: dict | None = None,
         event: AstrMessageEvent | None = None,
+        *,
+        character: str = "",
     ) -> list[tuple[str, str, str, str]]:
         """根据查询词搜索图片（图上文字/角色 → 嵌入 → BM25）。"""
         try:
             if idx is None:
                 idx = self._get_index()
+            corpus = idx
+            if character:
+                key = character.casefold()
+                idx = {
+                    path: data for path, data in idx.items()
+                    if isinstance(data, dict)
+                    and any(name.casefold() == key for name in self._character_names(data))
+                }
+                if not idx:
+                    return []
             results: list[tuple[str, str, str, str]] = []
             seen_paths: set[str] = set()
 
             def _append_path(file_path: str) -> bool:
                 if not file_path or file_path in seen_paths:
                     return len(results) >= limit
-                data = idx.get(file_path, {}) if idx else {}
+                data = idx.get(file_path)
                 if not isinstance(data, dict):
                     return False
                 if not self._is_entry_allowed_for_event(data, event):
@@ -550,7 +571,7 @@ class MemeSmartSelectService:
             if not need_rebuild:
                 try:
                     current_sig = self._search_engine._compute_bm25_signature(
-                        idx if idx is not None else self._selector._get_index(),
+                        corpus,
                         prefer_db_signature=True,
                     )
                     if current_sig and current_sig != self._search_engine._bm25_signature:
@@ -558,7 +579,7 @@ class MemeSmartSelectService:
                 except Exception:
                     pass
             if need_rebuild:
-                await self._search_engine._build_bm25_index(idx)
+                await self._search_engine._build_bm25_index(corpus)
 
             if self._search_engine._bm25_index is None or not self._search_engine._bm25_doc_paths:
                 return await self._search_images_fallback(query, limit, idx, event)
@@ -571,9 +592,6 @@ class MemeSmartSelectService:
             logger.debug(
                 f"[BM25] 查询='{query}', tokens={query_tokens}, top_doc_scores={bm25_results[:10]}"
             )
-
-            if not idx:
-                idx = self._get_index()
 
             recently_used_paths: set[str] = set()
             for cat_paths in self._recent_usage.values():
@@ -628,6 +646,8 @@ class MemeSmartSelectService:
         limit: int = 5,
         idx: dict | None = None,
         event: AstrMessageEvent | None = None,
+        *,
+        character: str = "",
     ) -> list[tuple[str, str, str, str]]:
         """智能搜索表情包（带多级 fallback）。
 
@@ -669,11 +689,13 @@ class MemeSmartSelectService:
 
         # 将分类 key 加入原查询，使只有英文分类、缺少中文描述的旧索引也能被召回。
         expanded_query = " ".join([query, *mapped_categories])
+        options = {"character": character} if character else {}
         results = await self.search_images(
             expanded_query,
             limit=limit,
             idx=idx,
             event=event,
+            **options,
         )
         if results:
             return results
@@ -685,6 +707,7 @@ class MemeSmartSelectService:
                 limit=limit,
                 idx=idx,
                 event=event,
+                **options,
             )
             if results:
                 return results
@@ -692,7 +715,9 @@ class MemeSmartSelectService:
         # 最后模糊匹配到分类。
         best_match = self._find_best_category_match(query, threshold=0.4)
         if best_match:
-            results = await self.search_images(best_match, limit=limit, idx=idx, event=event)
+            results = await self.search_images(
+                best_match, limit=limit, idx=idx, event=event, **options
+            )
 
         return results
 
@@ -816,7 +841,7 @@ class MemeSmartSelectService:
                 logger.debug(f"[MemeThief] result.file_image 失败，回退 base64: {e}")
 
         b64 = await self._encode_emoji(emoji_path)
-        if not b64:
+        if not b64 or not self._passive_source_current(event, expected_result=result):
             return False
         result.base64_image(b64)
         # base64 组件本身不带本地路径，这里补一个：分段回复类插件会读
@@ -864,7 +889,7 @@ class MemeSmartSelectService:
                 logger.debug("[MemeThief] 已主动发送过表情包，跳过自动发送")
                 return False
 
-            if not self._check_group_allowed(event):
+            if not self._check_group_allowed(event) or not self._passive_source_current(event):
                 return False
 
             send_mode = await self.send_emoji_message(event, emoji_path)
@@ -884,6 +909,12 @@ class MemeSmartSelectService:
         except Exception as e:
             logger.error(f"发送表情包失败: {e}", exc_info=True)
             return False
+
+    def _passive_source_current(
+        self, event: AstrMessageEvent, *, expected_result: Any | None = None,
+    ) -> bool:
+        engine = getattr(self.plugin, "_emoji_sender_engine", None)
+        return engine is None or engine.is_auto_emoji_source_current(event, expected_result=expected_result)
 
     def _split_compat_path(self, emoji_path: str) -> str:
         """按需生成一个「路径里含 plugin_stealer 关键字」的等价文件路径。
@@ -1004,6 +1035,8 @@ class MemeSmartSelectService:
         self, event: AstrMessageEvent, result: Any, emoji_path: str,
     ) -> str | None:
         """Append an already selected image using the existing delivery adapter."""
+        if not self._passive_source_current(event, expected_result=result):
+            return None
         attach_path = self._split_compat_path(emoji_path)
         if self._result_has_image_path(result, attach_path):
             logger.debug("[MemeThief] 消息链里已有这张表情，跳过重复附加")
@@ -1027,6 +1060,8 @@ class MemeSmartSelectService:
                 callable(send_allowed) and not send_allowed(event)
             ):
                 return None
+        if not self._passive_source_current(event, expected_result=result):
+            return None
         if not await self._append_emoji_to_result(event, result, attach_path):
             return None
         if markdown_ready:

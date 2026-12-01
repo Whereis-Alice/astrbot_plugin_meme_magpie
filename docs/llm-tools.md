@@ -6,7 +6,7 @@
 
 | 工具 | 作用 |
 |:---|:---|
-| `magpie_search_meme` | 检索候选表情包，返回分类、作品、角色、场景、作用域、使用次数等参考信息 |
+| `magpie_search_meme` | 用 `query` 关键词和可选 `reply` 原句搜索。可指定 `character` 角色键或显示名，返回该角色的候选及场景等参考信息 |
 | `magpie_send_meme` | 从候选里挑一张发出去；发送失败会返回明确原因，方便 LLM 重选 |
 | `magpie_steal_meme` | 把当前消息里的图片收进库；`image_ref` 留空则自动取第一张图 |
 

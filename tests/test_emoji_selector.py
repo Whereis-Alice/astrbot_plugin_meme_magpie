@@ -259,6 +259,26 @@ class TestSearchImagesDeduplication:
         )
         assert len(results) > 0
 
+    def test_character_search_filters_embeddings_and_keeps_shared_corpus(self):
+        import asyncio
+
+        index = self.plugin.cache_service._index
+        index["/path/happy_1.png"]["character"] = "cat"
+        index["/path/happy_2.png"]["character"] = "fox"
+        self.plugin.plugin_config.character_info = {"cat": {"name": "猫猫"}}
+        service = self.selector._smart_select_service
+
+        async def search_embeddings(_query, _limit):
+            return [("/path/happy_2.png", 0.9), ("/path/happy_1.png", 0.8)]
+
+        service._embedding_service = types.SimpleNamespace(
+            is_available=lambda: True, search=search_embeddings,
+        )
+        result = asyncio.run(self.selector.smart_search("开心", idx=index, character="猫猫"))
+        assert [row[0] for row in result] == ["/path/happy_1.png"]
+        assert asyncio.run(self.selector.smart_search("开心", idx=index, character="不存在")) == []
+        assert len(index) == 3
+
 
 class TestBm25Signature:
     def setup_method(self):

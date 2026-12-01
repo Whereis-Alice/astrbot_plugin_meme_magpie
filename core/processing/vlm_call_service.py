@@ -250,11 +250,18 @@ class VLMCallService:
         return providers[0] if providers else None
 
     async def _resolve_vision_model_signature(self, event=None) -> str:
-        """Changing a fallback or its priority invalidates classification caches."""
+        """Changing the vision models or reasoning effort invalidates classification caches."""
         providers = await self._resolve_vision_providers(event)
+        effort = self._vision_thinking_effort()
+        if providers and effort:
+            return json.dumps({"providers": providers, "reasoning_effort": effort}, ensure_ascii=False)
         if len(providers) == 1:
             return providers[0]
         return json.dumps(providers, ensure_ascii=False) if providers else ""
+
+    def _vision_thinking_effort(self) -> str:
+        effort = str(getattr(self.plugin_config, "vision_thinking_effort", "") or "").strip()
+        return effort if effort in {"low", "medium", "high"} else ""
 
     async def _call_vision_model(
         self,
@@ -987,12 +994,15 @@ class VLMCallService:
 
     async def _llm_generate_with_image_compat(self, provider_id: str, prompt: str, file_url: str):
         """兼容不同 AstrBot 版本对 image_urls 参数形态的处理差异。"""
+        effort = self._vision_thinking_effort()
+        options = {"reasoning_effort": effort} if effort else {}
         try:
             # 优先使用列表形态，避免部分版本把字符串按字符拆分成“多张图片”。
             return await self.plugin.context.llm_generate(
                 chat_provider_id=provider_id,
                 prompt=prompt,
                 image_urls=[file_url],
+                **options,
             )
         except Exception as e:
             # 仅在参数形态/类型不兼容时回退，避免对无关错误重复请求。
@@ -1013,4 +1023,5 @@ class VLMCallService:
                 chat_provider_id=provider_id,
                 prompt=prompt,
                 image_urls=file_url,
+                **options,
             )

@@ -336,10 +336,11 @@ createApp({
             scope: 'library',
         });
         const reanalyzeScan = ref({
-            total: 0, missing: 0, no_desc: 0,
+            total: 0, missing: 0, no_desc: 0, semantics: 0,
             pending_total: 0, pending_missing: 0, pending_no_desc: 0,
             max_items: 5000,
         });
+        let reanalyzeFilters = {};
         const reanalyzeScanning = ref(false);
         // 用户手动点过档位后就不再自动兜底，免得抢走他的选择
         const reanalyzeTargetTouched = ref(false);
@@ -526,6 +527,7 @@ createApp({
         let pendingSearchTimeout = null;
 
         const THEME_STORAGE_KEY = 'magpie_theme_mode';
+        const CRT_COLOR_STORAGE_KEY = 'magpie_crt_color';
         const VIEW_STORAGE_KEY = 'magpie_view_mode';
         const PAGE_SIZE_STORAGE_KEY = 'magpie_page_size';
         const PAGE_SIZE_OPTIONS = ['auto', '60', '120', '240'];
@@ -569,6 +571,9 @@ createApp({
         // AstrBot 会始终附加 ?theme=dark/light。它只代表宿主当前明暗状态，
         // 不能当作用户选择，否则每次重开页面都会压过已保存主题。
         const themeMode = ref(resolveThemeValue(readStored(THEME_STORAGE_KEY) || 'auto'));
+        const crtColors = ['green', 'amber', 'cyan'];
+        const storedCrtColor = readStored(CRT_COLOR_STORAGE_KEY);
+        const crtColor = ref(crtColors.includes(storedCrtColor) ? storedCrtColor : 'green');
         const contextIsDark = ref(hostThemeFromQuery !== 'light');
         const hostTheme = computed(() => contextIsDark.value ? 'dark' : 'light');
         const effectiveTheme = computed(() => (
@@ -578,6 +583,11 @@ createApp({
             const theme = effectiveTheme.value;
             const root = document.documentElement;
             root.dataset.theme = theme;
+            if (theme === 'terminal') {
+                root.dataset.crtColor = crtColor.value;
+            } else {
+                delete root.dataset.crtColor;
+            }
             root.dataset.hostTheme = hostTheme.value;
             root.dataset.hostWallpaper = window.parent !== window && (theme === 'dark' || theme === 'light')
                 ? 'on' : 'off';
@@ -601,20 +611,44 @@ createApp({
         };
         const themePickerOpen = ref(false);
         const closeThemePicker = () => { themePickerOpen.value = false; };
+        const setCrtColor = (color) => {
+            if (!crtColors.includes(color)) return;
+            crtColor.value = color;
+            writeStored(CRT_COLOR_STORAGE_KEY, color);
+            applyTheme();
+        };
+        const pixelFeaturedIndex = ref(0);
+        const pixelFeaturedSlides = computed(() => {
+            if (effectiveTheme.value !== 'pixel' || activeSection.value !== 'library'
+                || loading.value || currentPage.value !== 1 || searchQuery.value.trim()
+                || selectedCategory.value || selectedCharacter.value) return [];
+            return images.value.filter((image) => image.hash)
+                .sort((left, right) => (right.use_count || 0) - (left.use_count || 0))
+                .slice(0, 3);
+        });
+        const pixelFeaturedItem = computed(() => {
+            const slides = pixelFeaturedSlides.value;
+            return slides.length ? slides[pixelFeaturedIndex.value % slides.length] : null;
+        });
+        const stepPixelFeatured = (direction) => {
+            const count = pixelFeaturedSlides.value.length;
+            if (count > 1) pixelFeaturedIndex.value = (pixelFeaturedIndex.value + direction + count) % count;
+        };
         const biliBannerSlides = [
-            { key: 'library', tone: 'pink', title: 'Latest Stickers', icon: '🎞️' },
-            { key: 'popular', tone: 'blue', title: 'Trending Stickers', icon: '🏆' },
-            { key: 'favorites', tone: 'orange', title: 'Favorites', icon: '⭐' },
+            { key: 'library', tone: 'pink', title: 'Latest Stickers', icon: '🎞️', sort: 'newest' },
+            { key: 'popular', tone: 'blue', title: 'Trending Stickers', icon: '🏆', sort: 'most_used' },
+            { key: 'favorites', tone: 'orange', title: 'Favorites', icon: '⭐', sort: 'newest' },
+            { key: 'recent', tone: 'mint', title: 'Recently Used', icon: '🕒', sort: 'last_used' },
         ];
         const biliBannerIndex = ref(0);
         const biliBannerSlide = computed(() => biliBannerSlides[biliBannerIndex.value]);
         const openBiliBanner = () => {
-            const slide = biliBannerSlide.value.key;
+            const slide = biliBannerSlide.value;
             clearTimeout(searchTimeout);
             searchQuery.value = '';
             selectedCharacter.value = '';
-            sortBy.value = slide === 'popular' ? 'most_used' : 'newest';
-            selectLibraryCategory(slide === 'favorites' ? '__favorite__' : '');
+            sortBy.value = slide.sort;
+            selectLibraryCategory(slide.key === 'favorites' ? '__favorite__' : '');
         };
 
         const visionProvidersOpen = ref(false);
@@ -2316,13 +2350,17 @@ createApp({
             reanalyzeScanning.value = true;
             reanalyzeScanFailed.value = false;
             try {
-                const res = await apiFetch('api/images/reanalyze-scan');
+                const params = reanalyzeIsPending.value ? '' : '?' + new URLSearchParams({
+                    ...reanalyzeFilters, include_semantics: 'true',
+                }).toString();
+                const res = await apiFetch('api/images/reanalyze-scan' + params);
                 const data = await res.json();
                 if (data.success) {
                     reanalyzeScan.value = {
                         total: Number(data.total || 0),
                         missing: Number(data.missing || 0),
                         no_desc: Number(data.no_desc || 0),
+                        semantics: Number(data.semantics || 0),
                         pending_total: Number(data.pending_total || 0),
                         pending_missing: Number(data.pending_missing || 0),
                         pending_no_desc: Number(data.pending_no_desc || 0),
@@ -2367,6 +2405,7 @@ createApp({
             }
             if (key === 'missing') return t('pages.dashboard.reanalyze.target_missing', '只补缺失标注的');
             if (key === 'no_desc') return t('pages.dashboard.reanalyze.target_no_desc', '只补没有描述的');
+            if (key === 'semantics') return t('pages.dashboard.reanalyze.target_semantics', '补齐当前筛选中的语义');
             return reanalyzeIsPending.value
                 ? t('pages.dashboard.reanalyze.target_all_pending', '全部待审核图片')
                 : t('pages.dashboard.reanalyze.target_all', '全部表情包');
@@ -2413,6 +2452,7 @@ createApp({
             if (reanalyzeForm.target === 'selected') return reanalyzeSelectedCount.value;
             if (reanalyzeForm.target === 'missing') return reanalyzeMissingCount.value;
             if (reanalyzeForm.target === 'no_desc') return reanalyzeNoDescCount.value;
+            if (reanalyzeForm.target === 'semantics') return reanalyzeScan.value.semantics;
             return reanalyzeAllCount.value;
         });
 
@@ -2612,12 +2652,13 @@ createApp({
             batchTaskId.value = null;
             batchTaskStatus.value = null;
             const isPending = scope === 'pending';
+            reanalyzeFilters = isPending ? {} : exportFilters();
             const hasSelection = isPending
                 ? pendingSelectedImages.value.size > 0
                 : selectedImages.value.size > 0;
             // 张数先归零并进入「统计中」，避免上一次的旧数字先闪一下
             reanalyzeScan.value = {
-                total: 0, missing: 0, no_desc: 0,
+                total: 0, missing: 0, no_desc: 0, semantics: 0,
                 pending_total: 0, pending_missing: 0, pending_no_desc: 0,
                 max_items: 5000,
             };
@@ -2653,7 +2694,11 @@ createApp({
                     concurrency: clampInt(reanalyzeForm.concurrency, 1, maxConc, batchDefaults.value.concurrency),
                     rpm: clampInt(reanalyzeForm.rpm, 0, 600, batchDefaults.value.rpm),
                 };
-                if (reanalyzeForm.target === 'selected') {
+                if (reanalyzeForm.target === 'semantics') {
+                    payload.filters = reanalyzeFilters;
+                    payload.overwrite = false;
+                    payload.auto_category = false;
+                } else if (reanalyzeForm.target === 'selected') {
                     if (reanalyzeForm.scope === 'pending') {
                         payload.ids = Array.from(pendingSelectedImages.value);
                     } else {
@@ -4085,6 +4130,9 @@ createApp({
             { key: 'export', open: exportOpen, close: closeExportModal },
             { key: 'visionProviders', open: visionProvidersOpen, close: closeVisionProviders },
         ];
+        watch(() => pixelFeaturedItem.value?.hash, (hash) => {
+            if (hash) loadImageData(hash);
+        });
         // 每次重新打开都按「干净」算，别让上一次的输入痕迹一直把窗口锁着
         guardedModals.forEach((modal) => {
             watch(modal.open, (isOpen) => { if (isOpen) releaseModal(modal.key); });
@@ -4457,6 +4505,13 @@ createApp({
             themeOptionGroups,
             setThemeMode,
             themePickerOpen,
+            crtColors,
+            crtColor,
+            setCrtColor,
+            pixelFeaturedIndex,
+            pixelFeaturedSlides,
+            pixelFeaturedItem,
+            stepPixelFeatured,
             biliBannerSlides,
             biliBannerIndex,
             biliBannerSlide,

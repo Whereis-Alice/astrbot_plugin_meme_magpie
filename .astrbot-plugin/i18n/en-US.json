@@ -191,6 +191,11 @@
       "description": "Vision model fallback list",
       "hint": "Select multiple image-capable models to try in list order. If the primary model is empty, start with the first item. Errors, timeouts, empty responses, and unparseable results trigger the next model. Reorder them under Vision models in the plugin WebUI. Duplicate IDs are tried only once."
     },
+    "vision_thinking_effort": {
+      "description": "Vision model reasoning effort",
+      "hint": "For OpenAI-compatible vision models that support reasoning_effort. Leave blank to use the provider setting.",
+      "labels": ["Use provider setting", "Low", "Medium", "High"]
+    },
     "vision_timeout_seconds": {
       "description": "Vision request timeout (seconds)",
       "hint": "Switch to the next model if an individual request exceeds this time. Valid range: 1–600 seconds."
@@ -723,7 +728,20 @@
         "grid": "Grid view",
         "list": "List view"
       },
+      "crt": {
+        "title": "CRT color",
+        "green": "Green",
+        "amber": "Amber",
+        "cyan": "Cyan"
+      },
+      "pixel": {
+        "featured": "Featured stickers",
+        "preview": "View sticker details",
+        "previous": "Previous featured sticker",
+        "next": "Next featured sticker"
+      },
       "bili": {
+        "recent": "Recently Used",
         "featured": "Featured stickers",
         "library": "Latest Stickers",
         "popular": "Trending Stickers",
@@ -743,6 +761,8 @@
         "bar_hint": "Filter the library by character. Use Manage characters to add or remove them."
       },
       "reanalyze": {
+        "target_semantics": "Fill missing semantics in filtered results",
+        "semantics_hint": "Process filtered stickers with no description or with both tags and scenes missing. Only blank fields are filled. Existing labels, categories and characters are preserved.",
         "intro": "Run vision analysis again over stickers already in the library to fill in or refresh tags, description, scenes, on-image text and emotions.",
         "target": "Scope",
         "target_selected": "Currently selected stickers",

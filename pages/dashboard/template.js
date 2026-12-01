@@ -100,6 +100,14 @@ export const TEMPLATE = `
                         <span v-if="themeMode === opt.value" class="theme-default-tag">{{ t('pages.dashboard.themes.saved_default', 'Default') }}</span>
                     </button>
                 </template>
+                <label v-if="effectiveTheme === 'terminal'" class="crt-color-picker">
+                    {{ t('pages.dashboard.crt.title', 'CRT color') }}
+                    <select :value="crtColor" @change="setCrtColor($event.target.value)">
+                        <option v-for="color in crtColors" :key="color" :value="color">
+                            {{ t('pages.dashboard.crt.' + color, color) }}
+                        </option>
+                    </select>
+                </label>
             </div>
         </div>
     </div>
@@ -198,6 +206,25 @@ export const TEMPLATE = `
         <div class="modal-panel-corner-br"></div>
 
         <template v-if="activeSection === 'library'">
+            <section v-if="pixelFeaturedItem" class="pixel-featured"
+                :aria-label="t('pages.dashboard.pixel.featured', 'Featured stickers')">
+                <button type="button" class="pixel-featured-art" @click="openPreview(pixelFeaturedItem)"
+                    :aria-label="t('pages.dashboard.pixel.preview', 'View sticker details')">
+                    <img v-if="imageDataUrls[pixelFeaturedItem.hash]" :src="imageDataUrls[pixelFeaturedItem.hash]"
+                        alt="" decoding="async">
+                </button>
+                <div class="pixel-featured-content">
+                    <h2>{{ t('pages.dashboard.pixel.featured', 'Featured stickers') }}</h2>
+                    <p aria-live="polite">{{ pixelFeaturedItem.desc || pixelFeaturedItem.overlay_text || getCategoryName(pixelFeaturedItem.category) }}</p>
+                    <div v-if="pixelFeaturedSlides.length > 1" class="pixel-featured-controls">
+                        <button type="button" @click="stepPixelFeatured(-1)"
+                            :aria-label="t('pages.dashboard.pixel.previous', 'Previous featured sticker')">‹</button>
+                        <span>{{ pixelFeaturedIndex % pixelFeaturedSlides.length + 1 }} / {{ pixelFeaturedSlides.length }}</span>
+                        <button type="button" @click="stepPixelFeatured(1)"
+                            :aria-label="t('pages.dashboard.pixel.next', 'Next featured sticker')">›</button>
+                    </div>
+                </div>
+            </section>
             <section v-if="effectiveTheme === 'bili'" class="bili-featured" :data-tone="biliBannerSlide.tone"
                 :aria-label="t('pages.dashboard.bili.featured', 'Featured stickers')">
                 <div class="bili-featured-content">
@@ -1308,6 +1335,17 @@ export const TEMPLATE = `
                                 <em v-else>{{ t('pages.dashboard.reanalyze.count', '{n} 张').replace('{n}', reanalyzeNoDescCount) }}</em>
                             </span>
                         </label>
+                        <label v-if="!reanalyzeIsPending" class="reanalyze-target"
+                            :class="{ 'is-disabled': !reanalyzeScanning && reanalyzeScan.semantics === 0 }">
+                            <input type="radio" value="semantics" v-model="reanalyzeForm.target"
+                                @change="onReanalyzeTargetPick"
+                                :disabled="!reanalyzeScanning && reanalyzeScan.semantics === 0">
+                            <span>
+                                <b>{{ t('pages.dashboard.reanalyze.target_semantics', '补齐当前筛选中的语义') }}</b>
+                                <em v-if="reanalyzeScanning">{{ t('pages.dashboard.reanalyze.counting', '统计中…') }}</em>
+                                <em v-else>{{ t('pages.dashboard.reanalyze.count', '{n} 张').replace('{n}', reanalyzeScan.semantics) }}</em>
+                            </span>
+                        </label>
                         <label class="reanalyze-target"
                             :class="{ 'is-disabled': !reanalyzeScanning && reanalyzeAllCount === 0 }">
                             <input type="radio" value="all" v-model="reanalyzeForm.target"
@@ -1339,7 +1377,10 @@ export const TEMPLATE = `
                     </p>
                 </div>
 
-                <div class="mt-16">
+                <p v-if="reanalyzeForm.target === 'semantics'" class="hint-text reanalyze-note">
+                    {{ t('pages.dashboard.reanalyze.semantics_hint', '只处理当前筛选中没有描述，或标签与场景都为空的图片。只填空字段，保留已有标注、分类和角色。') }}
+                </p>
+                <div v-else class="mt-16">
                     <label style="display:flex;align-items:center;gap:8px;cursor:pointer">
                         <input type="checkbox" v-model="reanalyzeForm.overwrite" class="codex-checkbox">
                         <span style="font-size:0.85rem;color:var(--text-main)">{{ t('pages.dashboard.reanalyze.overwrite', '覆盖已有标注') }}</span>
@@ -1391,7 +1432,7 @@ export const TEMPLATE = `
                     </p>
                 </div>
 
-                <p class="hint-text" style="margin:12px 0 0">
+                <p v-if="reanalyzeForm.target !== 'semantics'" class="hint-text" style="margin:12px 0 0">
                     <span v-if="reanalyzeIsPending">{{ t('pages.dashboard.reanalyze.category_note_pending', '待审核记录的分类只是一个待定字段，不对应真实目录，所以这里会连分类一起修正；等你点通过时才按最终分类归档。') }}</span>
                     <span v-else-if="reanalyzeForm.autoCategory">{{ t('pages.dashboard.reanalyze.category_note_auto', '已开启自动改分类：识别结果和当前分类不同时会移动文件并更新索引。批量任务里每一张都会先按 hash 重新定位，移动过程也会串行处理，避免并发抢路径。') }}</span>
                     <span v-else>{{ t('pages.dashboard.reanalyze.category_note', '默认不自动改分类。如果识别出的分类和现有分类不一致，会在结果里作为建议列出，你再决定要不要手动移动。') }}</span>

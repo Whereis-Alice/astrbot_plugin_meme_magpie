@@ -100,6 +100,7 @@ class PluginConfig(BaseModel):
     vision_provider_id: str = ""
     vision_provider_ids: list[str] = []  # 按顺序回退；旧单模型字段仍优先
     vision_timeout_seconds: float = 60.0  # 每个模型的请求超时，避免阻塞回退
+    vision_thinking_effort: str = ""  # 留空时沿用提供商的思考设置
 
     # === LLM 主动偷图时的参数优先级 ===
     # 主对话 LLM 往往已经从上下文知道“群里在聊哪部番、这是谁”，

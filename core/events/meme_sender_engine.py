@@ -7,11 +7,12 @@ from typing import Any
 
 from astrbot.api import logger
 from astrbot.api.event import AstrMessageEvent
+from astrbot.api.message_components import Image as MessageImage
 
 from ..processing.natural_emotion_analyzer import EmotionQuery
 from ..search.candidate_reranker import MemeCandidateReranker, MemeDecision
 from ..util.command_hint import command_like_pattern
-from .event_context import get_event_session_key
+from .event_context import get_event_session_key, normalize_event_value
 
 
 class _MemeTurnState:
@@ -27,6 +28,7 @@ class _MemeTurnState:
         self._auto_send_meme_claimed = False
         self._rerank_complete = False
         self._rerank_decision: MemeDecision | None = None
+        self.passive_reply: str | None = None
 
     def mark_active_sent(self) -> None:
         """标记当前回合已主动发送过表情包。"""
@@ -86,6 +88,7 @@ class _MemeTurnState:
         self._auto_send_meme_claimed = False
         self._rerank_complete = False
         self._rerank_decision = None
+        self.passive_reply = None
 
 
 class MemeSenderEngine:
@@ -99,6 +102,7 @@ class MemeSenderEngine:
         self._auto_emoji_cooldowns_max = 1000  # 最大条目数，防止内存泄漏
         self._auto_emoji_cooldowns_lock = asyncio.Lock()
         self._pending_auto_emoji_tasks: dict[str, asyncio.Task] = {}
+        self._pending_auto_emoji_events: dict[str, AstrMessageEvent] = {}
         self._candidate_reranker = MemeCandidateReranker(plugin_instance)
 
     # --- 状态管理 ---
@@ -133,10 +137,36 @@ class MemeSenderEngine:
             except Exception:
                 pass
 
+    def is_new_message_turn(self, event: AstrMessageEvent) -> bool:
+        """Check whether a new user message should interrupt a pending meme."""
+        message = getattr(event, "message_obj", None)
+        raw = getattr(message, "raw_message", None)
+        if isinstance(raw, dict) and normalize_event_value(raw.get("post_type")) in {
+            "notice", "request", "meta_event", "message_sent",
+        }:
+            return False
+        sender_id = normalize_event_value(getattr(getattr(message, "sender", None), "user_id", None))
+        self_id = normalize_event_value(getattr(message, "self_id", None))
+        if self_id and sender_id == self_id:
+            return False
+
+        key = self.get_auto_emoji_session_key(event)
+        pending = self._pending_auto_emoji_tasks.get(key)
+        if pending is None or pending.done():
+            return True
+        source = self._pending_auto_emoji_events.get(key)
+        if source is event:
+            return False
+        source_message = getattr(source, "message_obj", None)
+        message_id = normalize_event_value(getattr(message, "message_id", None))
+        source_id = normalize_event_value(getattr(source_message, "message_id", None))
+        return not message_id or message_id != source_id
+
     def cancel_pending_auto_emoji(self, event: AstrMessageEvent, reason: str = "new_message") -> bool:
         """取消当前会话尚未发出的自动表情任务。"""
         key = self.get_auto_emoji_session_key(event)
         task = self._pending_auto_emoji_tasks.pop(key, None)
+        self._pending_auto_emoji_events.pop(key, None)
         if task and not task.done():
             task.cancel()
             logger.debug(f"[MemeSenderEngine] 取消待发送自动表情: session={key}, reason={reason}")
@@ -156,15 +186,64 @@ class MemeSenderEngine:
         if old_task and old_task is not task and not old_task.done():
             old_task.cancel()
         self._pending_auto_emoji_tasks[key] = task
+        self._pending_auto_emoji_events[key] = event
 
         def _clear(done_task: asyncio.Task) -> None:
             if self._pending_auto_emoji_tasks.get(key) is done_task:
                 self._pending_auto_emoji_tasks.pop(key, None)
+                self._pending_auto_emoji_events.pop(key, None)
 
         task.add_done_callback(_clear)
         return task
 
     # --- 决策检查 ---
+
+    @staticmethod
+    def is_command_event(event: AstrMessageEvent) -> bool:
+        """Recognize commands already parsed by AstrBot."""
+        get_extra = getattr(event, "get_extra", None)
+        params = get_extra("handlers_parsed_params") if callable(get_extra) else None
+        return isinstance(params, dict) and bool(params)
+
+    @staticmethod
+    def _is_record_component(component: Any) -> bool:
+        kind = getattr(component, "type", None)
+        return str(getattr(kind, "name", kind or "")).rsplit(".", 1)[-1].lower() == "record"
+
+    @classmethod
+    def get_voice_reply_text(cls, result: Any) -> str:
+        """Read any original text carried by an LLM voice reply."""
+        return "\n".join(
+            str(getattr(component, "text", None) or "").strip()
+            for component in getattr(result, "chain", None) or ()
+            if cls._is_record_component(component)
+        ).strip()
+
+    def is_auto_emoji_source_current(
+        self, event: AstrMessageEvent, *, expected_result: Any | None = None,
+    ) -> bool:
+        """Recheck the LLM reply after analysis, delay and selection."""
+        if self.is_command_event(event) or self.emoji_turn_state(event).passive_reply == "":
+            return False
+        get_result = getattr(event, "get_result", None)
+        if not callable(get_result):
+            return True
+        result = get_result()
+        if expected_result is not None and result is not expected_result:
+            return False
+        # AstrBot clears the result after sending it. The captured reply still belongs to this turn.
+        if result is None:
+            return True
+        if self._is_streaming_result(result):
+            return True
+        if not result.is_llm_result():
+            return False
+        chain = getattr(result, "chain", None) or ()
+        if any(isinstance(component, MessageImage) for component in chain):
+            return False
+        return bool((result.get_plain_text() or "").strip()) or any(
+            self._is_record_component(component) for component in chain
+        )
 
     def should_skip_auto_emoji_by_gate(self, text: str) -> bool:
         """根据文本内容判断是否跳过自动发送。"""
@@ -173,7 +252,7 @@ class MemeSenderEngine:
         if not getattr(self.plugin, "auto_meme_intent_gate", True):
             return False
         normalized = re.sub(r"\s+", " ", text).strip()
-        if len(normalized) <= 2:
+        if len(normalized) <= 2 or not normalized.strip(" ?？"):
             return True
         # 如果包含明确的指令或标记，跳过自动发送
         wake_prefix = getattr(self.plugin, "wake_prefix", None)
@@ -202,9 +281,6 @@ class MemeSenderEngine:
             "需要更多",
         )
         if any(keyword in normalized for keyword in serious_keywords):
-            return True
-        question_marks = normalized.count("?") + normalized.count("？")
-        if question_marks >= 2:
             return True
         return False
 
@@ -409,6 +485,8 @@ class MemeSenderEngine:
             turn_state = self.emoji_turn_state(event)
             if turn_state.is_active_sent() or turn_state.delivery_uncertain:
                 return True  # No additional image should be attached or scheduled.
+            if not self.is_auto_emoji_source_current(event, expected_result=result):
+                return True
             if decision is not None:
                 if not self._candidate_reranker.is_current(decision, event):
                     return True  # Handled abstention; do not queue a random fallback.
@@ -423,6 +501,8 @@ class MemeSenderEngine:
                 )
                 if not final_emotions and not search_text:
                     return False
+                if not self.is_auto_emoji_source_current(event, expected_result=result):
+                    return True
                 attached = await asyncio.wait_for(
                     selector.attach_emoji_to_result(
                         event, result, final_emotions, search_text or text
@@ -477,6 +557,8 @@ class MemeSenderEngine:
         本方法成功发送后再标记 mark_active_sent 以记录实际发送时间。
         """
         try:
+            if not self.is_auto_emoji_source_current(event):
+                return
             task_start = asyncio.get_event_loop().time()
             decision = await self._rerank_for_turn(event, text, user_message)
             if decision is not None:
@@ -489,14 +571,7 @@ class MemeSenderEngine:
                 if not final_emotions and not search_text:
                     return
 
-            result = event.get_result()
-            if (
-                result
-                and not result.get_plain_text().strip()
-                and not self._is_streaming_result(result)
-            ):
-                # 流式结果的 chain 在推流阶段本来就是空的，不能当成「回复被撤了」
-                logger.debug("[MemeSenderEngine] 主回复已被置空，跳过自动表情")
+            if not self.is_auto_emoji_source_current(event):
                 return
 
             delay = self.get_meme_send_delay(text, task_start)
@@ -504,7 +579,10 @@ class MemeSenderEngine:
                 await asyncio.sleep(delay)
 
             turn_state = self.emoji_turn_state(event)
-            if turn_state.is_active_sent() or turn_state.delivery_uncertain:
+            if (
+                turn_state.is_active_sent() or turn_state.delivery_uncertain
+                or not self.is_auto_emoji_source_current(event)
+            ):
                 return
             if decision is not None:
                 if not self._candidate_reranker.is_current(decision, event):

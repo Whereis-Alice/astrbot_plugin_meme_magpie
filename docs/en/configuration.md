@@ -69,6 +69,7 @@ No TypeSafe account or additional API key is required.
 | Vision model (`vision_provider_id`) | `""` | Optional primary; existing selections remain valid. Failures move to the fallback list |
 | Fallback vision models (`vision_provider_ids`) | `[]` | Multi-select image-capable models; tried in the saved list order |
 | Vision request timeout (`vision_timeout_seconds`) | `60` | Seconds allowed for each actual model request, range 1–600; timeout moves to the next model |
+| Vision reasoning effort (`vision_thinking_effort`) | Empty | Low, medium or high for OpenAI-compatible vision models that support `reasoning_effort`. An empty value uses the provider setting |
 | Enable embedding search | `true` | Vector similarity; falls back to BM25 when off or unavailable |
 | Embedding provider ID | `""` | Empty uses the first embedding provider |
 | Similarity weight preset | `balanced` | balanced / keyword-first / semantic-first / strict, instead of hand-tuning five weights |

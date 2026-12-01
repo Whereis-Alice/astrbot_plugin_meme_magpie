@@ -9,13 +9,15 @@ Plugin details page → "Meme Thief Dashboard". Two areas:
 
 Plus: single upload (with optional AI analysis), batch import, batch re-analysis, missing-description detection, external-source imports, duplicate cleanup, storage maintenance (scan and clear stale index entries, orphan files, thumbnails, temp files) and category management.
 
-The theme menu saves your choice of Follow Host, Dark Gold, Light, Pixel, Terminal or Bili Style. Bili Style puts shortcuts for the latest, most-used and favourite stickers at the top of the library. Follow Host, Light and Dark Gold can show AstrBot's palette wallpaper.
+The theme menu saves your choice of Follow Host, Dark Gold, Light, Pixel, Terminal or Bili Style. Bili Style has shortcuts for the latest, most-used, favourite and recently used stickers. Pixel has a featured-sticker carousel, and Terminal offers green, amber and cyan phosphor. Follow Host, Light and Dark Gold can show AstrBot's palette wallpaper.
 
 The library and the review queue both have a clear-search button. Rapid changes to filters, categories or characters only apply the latest result.
 Category keys must be safe single directory names. Existing valid Chinese names and
 case are preserved without automatic renaming or migration. Path separators, device
 names and linked directories are rejected; category updates validate the whole batch
 before saving.
+
+The library filters by both primary category and secondary emotions. A sticker counts once per matching category, and All counts each sticker once.
 
 > **Careful**: deleting a category in the WebUI deletes every image file in it.
 
@@ -64,6 +66,7 @@ You can also set a character and a source work for the whole batch up front.
 Re-runs vision analysis over images already in the library. Useful when early imports have no tags, or when you have switched to a better vision model and want everything re-labelled.
 
 - **Scope**: selected images / images missing tags or descriptions / only those with no description / everything
+- **Fill missing semantics in filtered results**: process stickers with no description or with both tags and scenes missing. The task uses the current library filters, fills blank fields and preserves existing labels, categories and characters.
 - **Overwrite existing values**: off by default, so it only fills blanks and never touches descriptions you wrote by hand
 - **Apply category changes**: off by default; when enabled, detected categories are applied directly, moving the file and updating the index when the category changes
 - **Item limit**: cap the batch size and test the waters first

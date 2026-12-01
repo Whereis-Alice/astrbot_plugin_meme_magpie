@@ -15,6 +15,7 @@ class Event:
 
     def __init__(self):
         self.extra = {}
+        self.result = SimpleNamespace(get_plain_text=lambda: "辛苦了", is_llm_result=lambda: True)
 
     def set_extra(self, key, value):
         self.extra[key] = value
@@ -23,7 +24,7 @@ class Event:
         return self.extra.get(key, default)
 
     def get_result(self):
-        return SimpleNamespace(get_plain_text=lambda: "辛苦了")
+        return self.result
 
 
 def setup_plugin(tmp_path, answer='{"choice":"emoji_1"}'):
@@ -137,7 +138,7 @@ def test_none_never_falls_back_or_marks_sent(tmp_path, attach):
     engine.resolve_emoji_query = unexpected
     engine.try_send_emoji = unexpected
     if attach:
-        assert asyncio.run(engine.attach_emoji_to_result(event, object(), "reply", [])) is True
+        assert asyncio.run(engine.attach_emoji_to_result(event, event.result, "reply", [])) is True
     else:
         asyncio.run(engine.async_analyze_and_send_emoji(event, "reply", []))
     assert len(calls) == 1
@@ -159,7 +160,7 @@ def test_attach_failure_reuses_decision_in_separate_fallback(tmp_path):
     plugin.meme_selector.attach_selected_emoji = failed_attach
     plugin.meme_selector.send_emoji_with_text = send
     async def run():
-        assert await engine.attach_emoji_to_result(event, object(), "reply", []) is False
+        assert await engine.attach_emoji_to_result(event, event.result, "reply", []) is False
         await engine.async_analyze_and_send_emoji(event, "reply", [])
     asyncio.run(run())
     assert sent == [path] and len(calls) == 1
