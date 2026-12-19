@@ -4,6 +4,7 @@ from typing import Any
 
 from astrbot.api.event import AstrMessageEvent
 
+from ..events.persona_library import character_allowed
 from ..util.normalization import canonicalize_path, normalize_scope_mode
 
 
@@ -33,24 +34,20 @@ class MemeScopeService:
     def _is_entry_allowed_for_event(
         self, data: dict | None, event: AstrMessageEvent | None
     ) -> bool:
-        if not isinstance(data, dict) or event is None:
+        if not isinstance(data, dict):
             return True
-
+        if not character_allowed(self.plugin, event, data):
+            return False
         if normalize_scope_mode(data.get("scope_mode")) != "local":
             return True
 
         origin_target = str(data.get("origin_target", "") or "").strip()
         current_target = self._get_event_target_entry(event)
-        if not origin_target or not current_target:
-            return True
-        return origin_target == current_target
+        return bool(origin_target and current_target and origin_target == current_target)
 
     def is_path_allowed_for_event(self, path: str, event: AstrMessageEvent | None) -> bool:
         if not path:
             return False
-
-        if event is None:
-            return True
 
         # 优先使用数据库服务
         db_service = getattr(self.plugin, "db_service", None)

@@ -8,7 +8,7 @@ Three tools the model can call on its own, no command needed:
 |:---|:---|
 | `magpie_search_meme` | Search by `query` keywords and an optional `reply` draft. Use `character` to limit results to a character by key or display name |
 | `magpie_send_meme` | Send one of the candidates; failures come back with an explicit reason so the model can retry |
-| `magpie_steal_meme` | Collect an image from the current message; leave `image_ref` empty to take the first image |
+| `magpie_steal_meme` | Set `image_ref` to `image_1`, `image_2`, etc. Only images in this message count. An invalid number fails. An image URL or path from the message also works, and an empty string selects the first available image |
 
 ## Letting the model fill in the metadata
 

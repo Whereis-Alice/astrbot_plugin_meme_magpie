@@ -16,7 +16,7 @@
 | 命令组 | `mp`（别名 `magpie` / `神偷`） |
 | Web API 前缀 | `/astrbot_plugin_meme_magpie/*` |
 | LLM 工具名 | `magpie_search_meme` / `magpie_send_meme` / `magpie_steal_meme` |
-| 前端目录 | `pages/dashboard/` |
+| 前端目录 | `views/dashboard/` |
 
 ⚠️ 配置项的 key（`_conf_schema.json` 里的字段名）**故意与上游保持一致**，以便迁移。不要为了"统一命名"去全局替换 `meme` / `send_meme` / `steal_meme` 这类子串。
 
@@ -42,7 +42,7 @@ Main (main.py)
 ├── MemeSenderEngine (core/events/meme_sender_engine.py) -- 自动发送决策与冷却
 ├── MemeCandidateReranker (core/search/candidate_reranker.py) -- 可选文本模型精排，默认关闭，允许拒发
 ├── MigrationService (core/maintenance/migration_service.py) -- 从上游插件迁移数据
-├── PluginAPI (plugin_api.py)                         -- WebUI 的 52 条 Web API 路由
+├── PluginAPI (plugin_api.py)                         -- WebUI 的 55 条 Web API 路由
 └── TaskScheduler (task_scheduler.py)                 -- 定时任务（清理、容量控制）
 ```
 
@@ -51,7 +51,7 @@ Main (main.py)
 1. **收图**：`EventHandler` 监听消息 → `ImageDownloadService` 下载 → `ImageProcessorService` 算感知哈希去重、调 VLM 取分类/标签/描述/情绪 → `DatabaseService` 写 SQLite。
 2. **检索**：`MemeSelector` 调 `MemeSearchEngine`（BM25 预筛 + 模糊重排）与 `MemeSmartSelectService`（语义向量），再由 `MemeSelectionStrategy` 加最近使用惩罚与随机性选出一张。
 3. **发送**：`MemeSenderEngine` 在 `on_decorating_result` 拦截 LLM 回复，按冷却与概率决定是否配图，异步投递。
-4. **WebUI**：`PluginAPI` 通过 `context.register_web_api()` 注册 `/astrbot_plugin_meme_magpie/*`，前端在 `pages/dashboard/`。
+4. **WebUI**：`PluginAPI` 通过 `context.register_web_api()` 注册 `/astrbot_plugin_meme_magpie/*`，前端在 `views/dashboard/`。
 
 ### 关键设计模式
 
@@ -76,16 +76,16 @@ python -m pytest tests/test_migration_service.py::test_apply_copies -v
 python -m ruff check . --select F,E9
 
 # 前端语法校验（无构建步骤，浏览器直接加载 ES module）
-node --check pages/dashboard/app.js
+node --check views/dashboard/app.js
 ```
 
 `python -m ruff check .` 全量会报数百条继承自上游的风格问题（行长、引号风格等），**这些不是回归**。只有 `--select F,E9` 必须保持 clean。
 
-`pages/dashboard/template.js` 导出的是一个 JS 模板字符串，`node --check` 需要按 module 校验：
+`views/dashboard/template.js` 导出的是一个 JS 模板字符串，`node --check` 需要按 module 校验：
 
 ```bash
 # PowerShell
-Get-Content pages/dashboard/template.js -Raw | node --input-type=module --check
+Get-Content views/dashboard/template.js -Raw | node --input-type=module --check
 ```
 
 ### 本地运行
@@ -119,7 +119,7 @@ self.plugin.wake_prefix(event)            # 只要前缀本身
 - 唯一例外是 `@filter.command` 的 **docstring**：AstrBot 直接把它当帮助文本，无法动态求值，所以那里写不带前缀的 `用法: mp xxx`。
 - 用户记不住前缀时可以发 `mp help`，`CommandHandler.show_help()` 会按真实前缀重新渲染整份清单。
 
-### `pages/dashboard/template.js`
+### `views/dashboard/template.js`
 整个文件是一个反引号包裹的 JS 模板字符串，**首尾恰好 2 个反引号**。因此：
 
 - 文件内容里**绝对不能出现 `${`**（会被当成模板插值求值）。需要插值时用 Vue 的 `{{ }}`。
@@ -147,7 +147,7 @@ AstrBot 用 `docstring_parser` 解析 docstring 生成函数调用 schema。因�
 - v7 新增 `work`（作品名）列，`emoji` 与 `emoji_pending` 都有。新增标量列时记得同步 `_EMOJI_SCALAR_COLUMNS` / `_EMOJI_INSERT_COLUMNS` / `_PENDING_INSERT_COLUMNS` / `_hydrate_entry`。
 
 ### 前端与后端的契约
-- `plugin_api.py` 在**插件根目录**（不在 `core/` 下），所有路由前缀由 `PLUGIN_NAME` 拼出。改路由必须同步改 `pages/dashboard/app.js`。
+- `plugin_api.py` 在**插件根目录**（不在 `core/` 下），所有路由前缀由 `PLUGIN_NAME` 拼出。改路由必须同步改 `views/dashboard/app.js`。
 - 前端 `selectedImages` 是一个 **hash 的 Set**，不是 path。所有批量接口都传 `hashes`。
 
 ### 数据目录

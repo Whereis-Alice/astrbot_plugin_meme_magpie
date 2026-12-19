@@ -65,17 +65,16 @@ def _api(*, proc=None, index=None, pending=None, characters=CHARACTERS, update_l
 
 @pytest.fixture()
 def api_request(monkeypatch):
-    """把 quart 的 request/jsonify 换成可控桩：jsonify 直接回传 dict。"""
-    monkeypatch.setattr(plugin_api_module, "jsonify", lambda payload: payload)
+    """把 AstrBot Web 请求换成可控桩。"""
 
     def _set(payload):
-        async def get_json():
+        async def json():
             return payload
 
         monkeypatch.setattr(
             plugin_api_module,
             "request",
-            types.SimpleNamespace(get_json=get_json, method="POST"),
+            types.SimpleNamespace(json=json, method="POST"),
         )
 
     return _set

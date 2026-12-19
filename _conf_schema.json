@@ -112,6 +112,24 @@
     "default": true,
     "hint": "开启后自动偷取的图片进入「待审核池」，需在 WebUI 审核区人工通过后才正式入库。关闭后跳过审核，自动偷取的图片直接入库分类，请配合内容审核开关使用以避免低质量图片污染图库。"
   },
+  "lark_steal_images": {
+    "description": "自动收录飞书图片",
+    "type": "bool",
+    "default": false,
+    "hint": "开启后自动收录飞书普通图片和富文本内的图片，仍遵守会话范围、概率、冷却和审核设置。原生贴纸不在此范围内。"
+  },
+  "persona_character_isolation": {
+    "description": "按人格筛选表情",
+    "type": "bool",
+    "default": false,
+    "hint": "开启后仅使用未指定角色的通用图和当前人格绑定的角色图。无法解析人格时只用通用图。"
+  },
+  "persona_character_map": {
+    "description": "人格与角色对应关系",
+    "type": "list",
+    "default": [],
+    "hint": "每项填 人格ID=角色键，例如 alice_chat=alice。未配置的直接按人格 ID 匹配角色键。"
+  },
   "qqofficial_steal_mode": {
     "description": "表情收录模式（QQ_Official）",
     "type": "string",
@@ -277,7 +295,27 @@
     "description": "候选精排（可选择不发图）",
     "type": "bool",
     "default": false,
-    "hint": "本地召回最多10个候选，由情绪分析专用模型（留空用当前会话模型）选图或拒发。发送本轮用户消息、助手回复和候选标注，不发送路径/图片、不读取历史。独立于检索词提取开关，失败回退原链路；每次增加一次模型请求，默认关闭。"
+    "hint": "从最多 10 张可见候选中选一张，也可拒发。只提交本轮对话和候选标注，不提交图片、路径或历史记录。默认关闭，开启后每次精排增加一次模型调用。"
+  },
+  "meme_rerank_backend": {
+    "description": "候选精排模型类型",
+    "type": "string",
+    "default": "chat",
+    "options": [
+      "chat",
+      "decision"
+    ],
+    "labels": [
+      "文本模型",
+      "AstrBot 判断模型"
+    ],
+    "hint": "文本模型使用情绪分析专用模型，留空时使用当前会话模型。选择判断模型时调用 AstrBot 内置判断服务。请求失败时回退原检索流程。"
+  },
+  "meme_decision_provider_id": {
+    "description": "判断模型提供商 ID",
+    "type": "string",
+    "default": "",
+    "hint": "仅在选择 AstrBot 判断模型时生效。留空使用「模型提供商 → 判断」中的默认提供商，也可填指定判断提供商的 ID。"
   },
   "meme_rerank_timeout": {
     "description": "候选精排超时（秒）",

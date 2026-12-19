@@ -365,6 +365,49 @@ def test_missing_source_dir_yields_readable_report(tmp_path: Path):
 # ── 配置沿用 ──
 
 
+def test_migrate_stealer_personas_and_decision_provider(env, monkeypatch):
+    expected = {"persona_character_map": ["Alice=cat", "Bob="], "meme_decision_provider_id": "judge"}
+    monkeypatch.setattr(type(env["config"]), "model_fields", dict.fromkeys(expected, object()))
+    (env["legacy"] / "astrbot_plugin_stealer_config.json").write_text(json.dumps({
+        "persona_character_map": {"Alice": "cat", "Bob": "", "bad=name": "x"},
+        "jev_provider_id": "judge",
+    }), encoding="utf-8")
+    report = asyncio.run(env["service"].migrate(apply=True))
+    assert report.imported_config_keys == sorted(expected)
+    assert env["config"].applied_updates == expected
+
+
+def test_relative_paths_preserve_untracked_destination_and_reject_wrong_digest(env):
+    name = "1700000000_aaaa1111.png"
+    rel = "categories/happy/" + name
+    existing = _write_file(env["target"] / rel, b"keep me")
+    with sqlite3.connect(env["legacy"] / "cache/emoji.db") as conn:
+        conn.execute("UPDATE emoji SET path=? WHERE hash='aaaa1111'", (rel,))
+        conn.execute("UPDATE emoji SET hash=? WHERE hash='bbbb2222'", ("a" * 64,))
+    report = asyncio.run(env["service"].migrate(apply=True))
+    assert report.emojis_imported == 1 and report.missing_files == 2
+    assert existing.read_bytes() == b"keep me"
+    migrated = existing.with_name(existing.stem + "_mig1.png")
+    assert migrated.read_bytes() == (env["legacy"] / rel).read_bytes()
+    assert env["db"].get_emoji(str(migrated))["hash"] == "aaaa1111"
+
+
+def test_reject_ambiguous_names_and_preserve_sources_on_failed_move(env, monkeypatch):
+    for category in ("happy", "sad"):
+        _write_file(env["legacy"] / "categories" / category / "ambiguous.png")
+    with sqlite3.connect(env["legacy"] / "cache/emoji.db") as conn:
+        conn.execute("UPDATE emoji SET path='old/ambiguous.png' WHERE hash='bbbb2222'")
+
+    async def reject(rows):
+        raise OSError("full")
+
+    monkeypatch.setattr(env["db"], "insert_batch", reject)
+    report = asyncio.run(env["service"].migrate(apply=True, move=True))
+    assert report.missing_files == 2
+    assert report.emojis_imported == 0
+    assert (env["legacy"] / "categories/happy/1700000000_aaaa1111.png").is_file()
+
+
 def test_config_adopts_legacy_value_when_user_untouched(env):
     key, default = _pick_bool_config_key()
     setattr(env["config"], key, default)

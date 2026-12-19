@@ -87,6 +87,10 @@ class PluginConfig(BaseModel):
     steal_target_filter_mode: str = "whitelist_first"
     send_target_filter_mode: str = "whitelist_first"
 
+    lark_steal_images: bool = False
+    persona_character_isolation: bool = False
+    persona_character_map: list[str] = []
+
     # === QQ 官方平台 ===
     # QQ_Official（QQ 官方机器人平台）消息中的大表情/表情包是普通图片附件，
     # 无 OneBot 的 sub_type 标记。收录模式（单选）：
@@ -132,6 +136,8 @@ class PluginConfig(BaseModel):
     enable_natural_emotion_analysis: bool = True  # 情绪识别模式
     emotion_analysis_provider_id: str = ""  # 情绪分析专用模型
     enable_meme_rerank: bool = False
+    meme_rerank_backend: str = "chat"
+    meme_decision_provider_id: str = ""
     meme_rerank_timeout: float = 6.0
     smart_meme_selection: bool = True  # 智能表情包选择
 
@@ -580,32 +586,40 @@ class PluginConfig(BaseModel):
         Returns:
             bool: 是否更新成功
         """
+        previous = {}
+        raw = getattr(self, "_data", None)
+        original = {}
         try:
+            unknown = set(updates) - type(self).model_fields.keys()
+            if unknown:
+                raise ValueError(f"未知配置项: {sorted(unknown)}")
             if "categories" in updates:
                 keys = [validate_category_key(key) for key in updates["categories"]]
                 if len({key.casefold() for key in keys}) != len(keys):
                     raise ValueError("分类 key 不能存在大小写重名")
                 for key in keys:
                     category_path(self.categories_dir, key)
-            fields = getattr(type(self), "model_fields", None)
-            if fields is None:
-                fields = getattr(type(self), "__fields__", {})
-            valid_updates: dict[str, Any] = {}
+            previous = {key: getattr(self, key) for key in updates}
+            if isinstance(raw, dict):
+                original = {key: raw[key] for key in updates if key in raw}
             for key, value in updates.items():
-                if fields is not None and key not in fields:
-                    logger.debug(f"[Config] 忽略已移除的配置键: {key}")
-                    continue
-                valid_updates[key] = value
                 setattr(self, key, value)
 
-            # 回写到 AstrBotConfig
-            if hasattr(self, "_data") and self._data is not None:
-                if hasattr(self._data, "save_config"):
-                    self._data.save_config(valid_updates)
-                elif isinstance(self._data, dict):
-                    self._data.update(valid_updates)
+            if hasattr(raw, "save_config"):
+                if raw.save_config(updates) is False:
+                    raise OSError("AstrBot 未保存配置")
+            elif isinstance(raw, dict):
+                raw.update(updates)
             return True
         except Exception as e:
+            # AstrBot merges the patch into the live dictionary before writing it.
+            for key, value in previous.items():
+                if isinstance(raw, dict):
+                    if key in original:
+                        raw[key] = original[key]
+                    else:
+                        raw.pop(key, None)
+                setattr(self, key, value)
             logger.error(f"更新配置失败: {e}")
             return False
 

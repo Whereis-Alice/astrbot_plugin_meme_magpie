@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import inspect
 import json
 import re
@@ -28,6 +29,7 @@ from typing import Any, ClassVar
 
 from astrbot.api import logger
 
+from ..util.category_paths import validate_category_key
 from ..util.command_hint import DEFAULT_WAKE_PREFIX, format_command
 
 LEGACY_PLUGIN_NAME = "astrbot_plugin_stealer"
@@ -314,15 +316,19 @@ class MigrationService:
     @staticmethod
     def _iter_legacy_files(source: Path):
         """遍历旧目录里所有图片候选文件。"""
+        source_root = source.resolve()
         for sub in _SCAN_SUBDIRS:
             root = source / sub
-            if not root.is_dir():
-                continue
             try:
+                if not root.is_dir() or root.resolve() != source_root / sub:
+                    continue
                 for item in root.rglob("*"):
-                    if item.is_file():
-                        yield item
-            except OSError:
+                    try:
+                        if item.is_file() and item.resolve() == source_root / item.relative_to(source):
+                            yield item
+                    except (OSError, RuntimeError):
+                        continue
+            except (OSError, RuntimeError):
                 continue
 
     def _index_legacy_files(self, source: Path) -> dict[str, list[Path]]:
@@ -505,17 +511,21 @@ class MigrationService:
                     else:
                         report.emojis_skipped_duplicate += 1
                     continue
-                src_file = self._locate_source_file(legacy_path, file_index)
-                if src_file is None:
+                try:
+                    src_file = self._locate_source_file(
+                        legacy_path, file_index, source_root, hash_val, pending=pending
+                    )
+                    if src_file is None:
+                        raise ValueError("源文件缺失、同名冲突或校验失败")
+                    category = validate_category_key(self._normalize_category(row.get("category")))
+                    rel = self._target_relpath(src_file, source_root, category, pending=pending)
+                    dst_file = self._dedupe_target(self.target_dir / rel, taken)
+                    if dst_file.parent.resolve() != self.target_dir.resolve() / rel.parent:
+                        raise ValueError("目标目录包含链接或越界")
+                except (OSError, ValueError, RuntimeError) as exc:
                     report.missing_files += 1
-                    report.note(f"源文件缺失：{legacy_path}")
+                    report.note(f"跳过 {legacy_path}：{exc}")
                     continue
-                category = self._normalize_category(row.get("category"))
-                dst_file = self._dedupe_target(
-                    self.target_dir
-                    / self._target_relpath(src_file, source_root, category, pending=pending),
-                    taken,
-                )
                 tags = self._merge_multi(tag_map.get(legacy_path), row.get("tags_text"))
                 scenes = self._merge_multi(scene_map.get(legacy_path), row.get("scenes_text"))
                 plan.append(
@@ -540,25 +550,36 @@ class MigrationService:
                 report.tags_imported += len(tags)
                 report.scenes_imported += len(scenes)
         return plan
+
     @staticmethod
-    def _locate_source_file(legacy_path: str, file_index: dict[str, list[Path]]) -> Path | None:
-        """定位旧记录对应的真实文件：先信绝对路径，再按文件名回退。"""
-        raw = Path(legacy_path)
-        try:
-            if raw.is_file():
-                return raw
-        except OSError:
-            pass
-        candidates = file_index.get(raw.name) or []
-        if not candidates:
+    def _locate_source_file(
+        legacy_path: str, file_index: dict[str, list[Path]], source_root: Path,
+        digest: str, *, pending: bool,
+    ) -> Path | None:
+        """优先按库内相对路径匹配，不能凭同名猜测，也不混用待审和正式图片。"""
+        raw = Path(legacy_path.replace("\\", "/"))
+        if ".." in raw.parts:
             return None
-        if len(candidates) == 1:
-            return candidates[0]
-        parent_name = raw.parent.name
-        for item in candidates:
-            if item.parent.name == parent_name:
-                return item
-        return candidates[0]
+        allowed = {"pending", "raw"} if pending else {"categories", "raw"}
+        candidates = [
+            p for p in file_index.get(raw.name, ())
+            if p.relative_to(source_root).parts[0] in allowed
+        ]
+        exact = []
+        for path in candidates:
+            parts = path.relative_to(source_root).parts
+            if raw.parts[-len(parts):] == parts:
+                exact.append(path)
+        same_dir = [p for p in candidates if p.parent.name == raw.parent.name]
+        choices = exact or same_dir or candidates
+        if re.fullmatch(r"[0-9a-fA-F]{64}", digest):
+            matches = []
+            for path in choices:
+                with path.open("rb") as stream:
+                    if hashlib.file_digest(stream, "sha256").hexdigest() == digest.lower():
+                        matches.append(path)
+            choices = matches
+        return choices[0] if len(choices) == 1 else None
 
     @staticmethod
     def _target_relpath(src_file: Path, source: Path, category: str, *, pending: bool) -> Path:
@@ -578,17 +599,16 @@ class MigrationService:
     def _dedupe_target(dst: Path, taken: set[str]) -> Path:
         """目标路径冲突时追加 _mig1 ~ _mig999 后缀。"""
         key = str(dst).lower()
-        if key not in taken:
+        if key not in taken and not dst.exists() and not dst.is_symlink():
             taken.add(key)
             return dst
         for index in range(1, 1000):
             candidate = dst.with_name(f"{dst.stem}_mig{index}{dst.suffix}")
             key = str(candidate).lower()
-            if key not in taken:
+            if key not in taken and not candidate.exists() and not candidate.is_symlink():
                 taken.add(key)
                 return candidate
-        taken.add(str(dst).lower())
-        return dst
+        raise FileExistsError("目标文件重名过多")
 
     def _normalize_category(self, value: Any) -> str:
         """归一化分类名；无法识别时保留原值，空值落到"其他"。"""
@@ -671,6 +691,12 @@ class MigrationService:
                 added: list[str] = []
                 for item in data:
                     text = str(item).strip()
+                    if attr == "categories":
+                        try:
+                            validate_category_key(text)
+                        except ValueError:
+                            report.note(f"跳过无效分类：{text}")
+                            continue
                     if text and text not in merged:
                         merged.append(text)
                         added.append(text)
@@ -727,6 +753,16 @@ class MigrationService:
         legacy = self._read_legacy_plugin_config(source)
         if not legacy:
             return {}
+        # Stealer stores these bindings in a dict. Magpie also exposes them in
+        # the standard plugin settings, where each line is a separate string.
+        bindings = legacy.get("persona_character_map")
+        if isinstance(bindings, dict):
+            legacy["persona_character_map"] = [
+                f"{name}={key}" for name, key in bindings.items()
+                if isinstance(name, str) and name.strip() and "=" not in name and isinstance(key, str)
+            ]
+        if legacy.get("jev_provider_id"):
+            legacy.setdefault("meme_decision_provider_id", legacy["jev_provider_id"])
         schema = self._load_schema()
         fields = getattr(type(self.config), "model_fields", None) or {}
         planned: dict[str, Any] = {}
@@ -771,15 +807,15 @@ class MigrationService:
         report.source_dir = str(resolved)
         report.target_dir = str(self.target_dir)
         try:
-            snapshot = self._read_legacy_snapshot(self._legacy_db_path(resolved))
+            snapshot = await asyncio.to_thread(self._read_legacy_snapshot, self._legacy_db_path(resolved))
         except Exception as exc:
             report.note(f"读取旧数据库失败：{exc}")
             return report
 
-        file_index = self._index_legacy_files(resolved)
+        file_index = await asyncio.to_thread(self._index_legacy_files, resolved)
         json_updates = self._plan_json_assets(resolved, report)
         config_updates = self._plan_config(resolved, report) if with_config else {}
-        plan = self._plan_images(snapshot, file_index, report)
+        plan = await asyncio.to_thread(self._plan_images, snapshot, file_index, report)
 
         db = getattr(self.plugin, "db_service", None)
         known_black = set(db.blacklisted_hashes()) if db else set()
@@ -818,7 +854,8 @@ class MigrationService:
         except Exception as exc:
             report.note(f"创建分类目录失败：{exc}")
 
-        report.files_copied = await self._move_files(plan, move=report.move, report=report)
+        plan = await asyncio.to_thread(self._copy_files, plan, report)
+        report.files_copied = len(plan)
         if db is None:
             report.note("数据库服务不可用，仅完成文件搬运")
             return
@@ -875,13 +912,16 @@ class MigrationService:
                 report.note(f"写入语义向量失败：{exc}")
         report.embeddings_imported = embedded
 
+        if report.move:
+            await asyncio.to_thread(self._finish_move, plan, report)
+
         if config_updates:
             try:
+                if cfg.update_config(dict(config_updates)) is False:
+                    raise RuntimeError("无法持久化设置")
                 updater = getattr(self.plugin, "update_config", None)
                 if callable(updater):
                     updater(dict(config_updates))
-                else:
-                    cfg.update_config(dict(config_updates))
             except Exception as exc:
                 report.note(f"沿用旧插件设置失败：{exc}")
                 report.config_keys_imported = 0
@@ -892,26 +932,48 @@ class MigrationService:
             f"[迁移] 完成：表情包 {report.emojis_imported}，待审核 {report.pending_imported}，"
             f"文件 {report.files_copied}，来源 {report.source_dir}"
         )
-    async def _move_files(
-        self, plan: list[_PlannedImage], *, move: bool, report: MigrationReport
-    ) -> int:
-        """搬运图片文件。目标已存在视为"上次已迁好"，直接计入成功。"""
-        done = 0
+
+    def _copy_files(
+        self, plan: list[_PlannedImage], report: MigrationReport
+    ) -> list[_PlannedImage]:
+        """只为本次独占创建的图片写入元数据，避免并发导入错配。"""
+        copied = []
         for item in plan:
             dst = item.dst_file
             try:
-                if dst.is_file():
-                    done += 1
-                    continue
                 dst.parent.mkdir(parents=True, exist_ok=True)
-                if move:
-                    await asyncio.to_thread(shutil.move, str(item.src_file), str(dst))
+                with item.src_file.open("rb") as src, dst.open("xb") as out:
+                    try:
+                        shutil.copyfileobj(src, out)
+                        out.flush()
+                    except OSError:
+                        out.close()
+                        dst.unlink(missing_ok=True)
+                        raise
+                copied.append(item)
+            except OSError as exc:
+                report.note(f"复制失败 {item.src_file.name}：{exc}")
+        return copied
+
+    def _finish_move(self, plan: list[_PlannedImage], report: MigrationReport) -> None:
+        """移动模式在确认写入数据库后才移除旧图。"""
+        db = self.plugin.db_service
+        for item in plan:
+            try:
+                digest = item.row["hash"]
+                dest = str(item.dst_file)
+                if item.pending:
+                    entry = db.get_pending_by_hash(digest)
+                    saved = entry and entry.get("path") == dest
                 else:
-                    await asyncio.to_thread(shutil.copy2, str(item.src_file), str(dst))
-                done += 1
+                    entry = db.get_emoji(dest)
+                    saved = entry and entry.get("hash") == digest
+                if saved and item.dst_file.is_file():
+                    item.src_file.unlink()
+                else:
+                    report.note(f"未确认入库，保留源文件 {item.src_file.name}")
             except Exception as exc:
-                report.note(f"搬运失败 {item.src_file.name}：{exc}")
-        return done
+                report.note(f"保留源文件 {item.src_file.name}：{exc}")
 
     async def _invalidate_caches(self) -> None:
         """迁移后让检索侧的各级缓存过期，避免搜不到新数据。"""

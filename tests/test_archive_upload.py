@@ -3,18 +3,19 @@
 import asyncio
 import base64
 import hashlib
-import importlib
 import io
 import json
 import os
-import sys
 import time
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from werkzeug.datastructures import FileStorage
+from httpx import ASGITransport, AsyncClient
+from starlette.applications import Starlette
+from starlette.responses import JSONResponse
+from starlette.routing import Route
 
 from astrbot_plugin_meme_magpie import plugin_api as plugin_api_module
 from astrbot_plugin_meme_magpie.core.sources.archive_upload import ArchiveUploadService
@@ -81,31 +82,51 @@ def test_chunk_order_retry_limits_and_cleanup(tmp_path):
     asyncio.run(run())
 
 
-@pytest.fixture
-def real_quart(monkeypatch):
-    # Most legacy tests intentionally use a tiny Quart stub. Bind the real
-    # framework only for these HTTP tests and restore their globals afterwards.
-    for name in ("quart", "aiofiles", "aiofiles.os"):
-        module = sys.modules.get(name)
-        if module is not None and not getattr(module, "__file__", None):
-            monkeypatch.delitem(sys.modules, name)
-    quart = importlib.import_module("quart")
-    monkeypatch.setattr(plugin_api_module, "request", quart.request)
-    monkeypatch.setattr(plugin_api_module, "jsonify", quart.jsonify)
-    return quart
+class _Upload:
+    """The part of PluginUploadFile used by archive uploads."""
+
+    def __init__(self, file):
+        self.file = file
+        self.filename = file.filename
+
+    async def save(self, destination, *, max_bytes):
+        with destination.open("wb") as output:
+            while chunk := await self.file.read(65536):
+                if output.tell() + len(chunk) > max_bytes:
+                    raise ValueError("too large")
+                output.write(chunk)
 
 
-def _app(data_dir, quart):
+def _client(data_dir, monkeypatch):
     plugin = SimpleNamespace(base_dir=data_dir, plugin_config=SimpleNamespace())
     plugin.source_service = SourceService(plugin)
     api = PluginAPI(plugin)
-    app = quart.Quart(__name__)
-    app.add_url_rule("/upload", view_func=api.handle_source_upload, methods=["POST"])
-    app.add_url_rule(
-        "/chunked", view_func=api.handle_source_chunked_upload, methods=["POST"]
-    )
-    app.add_url_rule("/inspect", view_func=api.handle_source_inspect, methods=["POST"])
-    return app
+    monkeypatch.setattr(plugin_api_module, "json_response", JSONResponse)
+    endpoints = {
+        "/upload": api.handle_source_upload,
+        "/chunked": api.handle_source_chunked_upload,
+        "/inspect": api.handle_source_inspect,
+    }
+
+    async def handle(request):
+        # Simulate a reverse proxy limit smaller than the archive.
+        if int(request.headers.get("content-length", 0)) > 1024 * 1024:
+            return JSONResponse({}, status_code=413)
+
+        async def files():
+            return {key: _Upload(part) for key, part in (await request.form()).items()}
+
+        with monkeypatch.context() as patch:
+            patch.setattr(plugin_api_module, "request", SimpleNamespace(
+                json=request.json, files=files, method=request.method
+            ))
+            try:
+                return await endpoints[request.url.path]()
+            finally:
+                await request.close()
+
+    app = Starlette(routes=[Route(path, handle, methods=["POST"]) for path in endpoints])
+    return AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
 
 
 async def _upload_file(client, path):
@@ -113,8 +134,8 @@ async def _upload_file(client, path):
         # Each request fits under even a common 1 MiB reverse proxy limit.
         assert len(json.dumps(payload).encode()) < 1024 * 1024
         response = await client.post("/chunked", json=payload)
-        assert response.status_code == 200, await response.get_data(as_text=True)
-        result = await response.get_json()
+        assert response.status_code == 200, response.text
+        result = response.json()
         assert result["success"], result
         return result
 
@@ -139,14 +160,14 @@ async def _upload_file(client, path):
     response = await client.post(
         "/inspect", json={"source_type": "meme_pack", "path": completed["path"]}
     )
-    assert response.status_code == 200, await response.get_data(as_text=True)
-    inspected = await response.get_json()
+    assert response.status_code == 200, response.text
+    inspected = response.json()
     assert inspected["success"], inspected
     assert not inspected["inspection"]["errors"], inspected["inspection"]["errors"]
     return inspected["inspection"], completed["path"]
 
 
-def test_archive_over_host_limit_uploads_and_inspects(tmp_path, real_quart):
+def test_archive_over_host_limit_uploads_and_inspects(tmp_path, monkeypatch):
     from PIL import Image
 
     image = io.BytesIO()
@@ -157,18 +178,17 @@ def test_archive_over_host_limit_uploads_and_inspects(tmp_path, real_quart):
         pack.writestr("padding.bin", b"\0" * (17 * 1024 * 1024))
 
     async def run():
-        app = _app(tmp_path / "data", real_quart)
-        assert app.config["MAX_CONTENT_LENGTH"] == 16 * 1024 * 1024
-        client = app.test_client()
-        with archive.open("rb") as stream:
-            failed = await client.post(
-                "/upload", files={"file": FileStorage(stream, archive.name)}
-            )
-        assert (
-            failed.status_code == 413
-        )  # reproduce the original failure with real multipart parsing
-        inspection, _ = await _upload_file(client, archive)
-        assert inspection["item_count"] == 1
+        async with _client(tmp_path / "data", monkeypatch) as client:
+            small = io.BytesIO()
+            with zipfile.ZipFile(small, "w") as pack:
+                pack.writestr("memes/happy/a.png", image.getvalue())
+            uploaded = await client.post("/upload", files={"file": ("small.zip", small.getvalue())})
+            assert uploaded.json()["inspection"]["item_count"] == 1
+            with archive.open("rb") as stream:
+                failed = await client.post("/upload", files={"file": (archive.name, stream)})
+            assert failed.status_code == 413
+            inspection, _ = await _upload_file(client, archive)
+            assert inspection["item_count"] == 1
 
     asyncio.run(run())
 
@@ -177,16 +197,15 @@ def test_archive_over_host_limit_uploads_and_inspects(tmp_path, real_quart):
     not os.environ.get("MAGPIE_UPLOAD_TEST_ARCHIVE"),
     reason="optional local backup validation",
 )
-def test_local_backup_upload_and_preflight(tmp_path, real_quart):
+def test_local_backup_upload_and_preflight(tmp_path, monkeypatch):
     """Opt-in read-only original; all uploaded bytes go to pytest's temporary directory."""
     path = Path(os.environ["MAGPIE_UPLOAD_TEST_ARCHIVE"])
 
     async def run():
         from tests.test_backup_export import DatabaseService, _plugin
 
-        inspection, uploaded = await _upload_file(
-            _app(tmp_path, real_quart).test_client(), path
-        )
+        async with _client(tmp_path, monkeypatch) as client:
+            inspection, uploaded = await _upload_file(client, path)
         assert inspection["backup"] is True
         destination = tmp_path / "restored"
         destination.mkdir()

@@ -1,7 +1,7 @@
 """WebUI 预览服务器（tests/web/test_server.py）的冒烟测试。
 
 验证 mock 桥接注入、静态资源、API 形状与关键交互流（审核/上传/删除），
-确保预览服务器与 pages/dashboard 前端、plugin_api.py 的响应结构保持一致。
+确保预览服务器与 views/dashboard 前端、plugin_api.py 的响应结构保持一致。
 """
 
 import base64
@@ -37,7 +37,7 @@ async def test_index_injects_bridge_and_i18n():
         resp = await client.get("/")
         assert resp.status == 200
         html = await resp.text()
-        assert "window.AstrBotPluginPage" not in html  # 桥接走外链脚本而非内联
+        assert "window.AstrBotPluginView" not in html  # 桥接走外链脚本而非内联
         assert '<script src="/mock/bridge.js"></script>' in html
         assert "__MAGPIE_I18N__" in html
         assert '"zh-CN"' in html and '"en-US"' in html
@@ -55,7 +55,7 @@ async def test_bridge_js_and_static_assets_served():
         bridge = await client.get("/mock/bridge.js")
         assert bridge.status == 200
         bridge_text = await bridge.text()
-        for fn in ("apiGet", "apiPost", "upload", "getLocale", "getI18n", "_files"):
+        for fn in ("window.AstrBotPluginView", "apiGet", "apiPost", "upload", "getLocale", "getI18n", "_files"):
             assert fn in bridge_text
 
         for path, keyword in (

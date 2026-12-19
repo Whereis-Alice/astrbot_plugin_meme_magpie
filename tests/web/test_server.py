@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""WebUI 预览测试服务器 - 在无 AstrBot 环境下预览 pages/dashboard。
+"""WebUI 预览测试服务器 - 在无 AstrBot 环境下预览 views/dashboard。
 
 用法:
     python tests/web/test_server.py [--port 8091]
 
-- 静态托管 pages/dashboard/{index.html,app.js,app.css,template.js}
-- 注入 mock 版 window.AstrBotPluginPage 桥接（apiGet/apiPost/upload/getLocale/getI18n）
+- 静态托管 views/dashboard/{index.html,app.js,app.css,template.js}
+- 注入 mock 版 window.AstrBotPluginView 桥接（apiGet/apiPost/upload/getLocale/getI18n）
 - 按 plugin_api.py 的路由在 /astrbot_plugin_meme_magpie/* 提供 mock API
 - 内存数据：库内表情 + 待审核池，支持增删改/审核/批量操作的真实交互预览
 """
@@ -25,7 +25,7 @@ from pathlib import Path
 from aiohttp import web
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-DASHBOARD_DIR = REPO_ROOT / "pages" / "dashboard"
+DASHBOARD_DIR = REPO_ROOT / "views" / "dashboard"
 I18N_DIR = REPO_ROOT / ".astrbot-plugin" / "i18n"
 
 PLUGIN_BASE = "/astrbot_plugin_meme_magpie"
@@ -133,7 +133,7 @@ async function download(endpoint, params, filename) {
     return { filename: anchor.download };
 }
 
-window.AstrBotPluginPage = {
+window.AstrBotPluginView = {
     apiGet: apiGet,
     apiPost: apiPost,
     upload: upload,
@@ -165,6 +165,8 @@ class PreviewState:
         self.batch_tasks: dict[str, dict] = {}
         self.prefs: dict[str, str] = {"theme": "auto", "view": "grid", "page_size": "auto"}
         self.export_task: dict | None = None
+        self.persona_filter = False
+        self.bindings = {"Alice": None, "Bob": ""}
         self.export_bytes: bytes = b""
         self._next_pending_id = 1
         self._now = int(time.time())
@@ -455,6 +457,15 @@ class PreviewServer:
     def api_health(self, request, payload):
         return {"success": True, "status": "ok", "service": "emoji-manager-webui-mock"}
 
+    def api_persona_bindings(self, request, payload):
+        if request.method == "POST":
+            self.state.persona_filter = payload["enabled"]
+            self.state.bindings.update(payload["changes"])
+        return {
+            "success": True, "enabled": self.state.persona_filter,
+            "personas": [{"id": key, "character": value} for key, value in self.state.bindings.items()],
+        }
+
     def api_prefs(self, request, payload):
         valid_themes = {"auto", "dark", "light", "pixel", "terminal", "bili"}
         valid_page_sizes = {"auto", "60", "120", "240"}
@@ -515,6 +526,7 @@ class PreviewServer:
             "size": page_size,
             "images": [self._library_view(m) for m in paged],
             "categories": st._categories_list(st.library),
+            "characters": [{"key": "alice", "name": "Alice"}, {"key": "bob", "name": "Bob"}],
             "favorite_count": sum(1 for m in st.library if m.get("is_favorite")),
         }
 
@@ -1006,7 +1018,7 @@ class PreviewServer:
 
     def run(self) -> None:
         print("\n" + "=" * 56)
-        print("  meme神偷 WebUI 预览服务器 (pages/dashboard)")
+        print("  meme神偷 WebUI 预览服务器 (views/dashboard)")
         print(f"  预览地址: http://{self.host}:{self.port}/")
         print(f"  库内表情: {len(self.state.library)}  待审核: {len(self.state.pending)}")
         print("=" * 56 + "\n")

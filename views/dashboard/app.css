@@ -702,6 +702,31 @@ h2 {
     vertical-align: middle;
 }
 
+.persona-settings {
+    display: grid;
+    gap: 12px;
+    padding: 16px;
+    margin-bottom: 20px;
+    background: var(--bg-main);
+    border: 1px solid var(--gold-dark);
+}
+.persona-settings .hint-text { margin: 0; }
+.persona-settings button { justify-self: end; }
+.persona-toggle { display: flex; gap: 8px; align-items: center; cursor: pointer; }
+.persona-settings-list { max-height: 220px; overflow-y: auto; }
+.persona-setting-row {
+    display: grid;
+    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+    gap: 10px;
+    align-items: center;
+    padding: 5px 0;
+    overflow-wrap: anywhere;
+}
+.persona-setting-row select { min-width: 0; width: 100%; }
+@media (max-width: 520px) {
+    .persona-setting-row { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+}
+
 .character-create-row {
     display: grid;
     grid-template-columns: 1fr 1fr auto;

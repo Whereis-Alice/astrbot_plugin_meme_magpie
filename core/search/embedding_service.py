@@ -17,6 +17,7 @@ import numpy as np
 
 from astrbot.api import logger
 
+from ..db.storage_paths import managed_suffix
 from ..processing.semantic_schema import EMBEDDING_TEXT_VERSION, build_meme_search_text
 
 
@@ -46,6 +47,7 @@ class EmbeddingService:
 
         # FaissVecDB
         self._faiss_db: Any | None = None
+        self._faiss_aliases: dict[str, set[str]] = {}
         self._faiss_available: bool | None = None  # None=未检测
         self._faiss_initialization_lock = asyncio.Lock()
         self._initialized_faiss: Any | None = None
@@ -232,6 +234,27 @@ class EmbeddingService:
         if hasattr(self.plugin, "data_dir"):
             return str(self.plugin.data_dir)
         return "."
+
+    def _faiss_path(self, metadata: Any) -> str:
+        """Resolve earlier absolute paths and remember the original key for deletes."""
+        if isinstance(metadata, str):
+            try:
+                metadata = json.loads(metadata)
+            except ValueError:
+                return ""
+        raw = metadata.get("path") if isinstance(metadata, dict) else None
+        if not isinstance(raw, str) or not raw:
+            return ""
+        base = getattr(self.plugin, "base_dir", None)
+        if base:
+            root = Path(base)
+            suffix = managed_suffix(raw, root.name)
+            if suffix is not None:
+                current = str(root / suffix)
+                if current != raw:
+                    self._faiss_aliases.setdefault(current, set()).add(raw)
+                return current
+        return raw
 
     async def _prepare_faiss(self) -> bool:
         """Make startup and the first request share the same backend initialization."""
@@ -480,22 +503,21 @@ class EmbeddingService:
             try:
                 ds = self._faiss_db.document_storage
                 # 只删「查到的第一条」会让历史重复项永远清不完，这里一次多取几条删干净
-                docs = await ds.get_documents(
-                    metadata_filters={"path": path}, limit=self.MAX_DUPLICATE_DOCS
-                )
-                docs = docs or []
-                for doc in docs:
-                    uuid_id = doc.get("doc_id") if isinstance(doc, dict) else None
-                    if not uuid_id:
+                for key in {path, *self._faiss_aliases.get(path, ())}:
+                    docs = await ds.get_documents(
+                        metadata_filters={"path": key}, limit=self.MAX_DUPLICATE_DOCS
+                    ) or []
+                    for doc in docs:
+                        uuid_id = doc.get("doc_id") if isinstance(doc, dict) else None
+                        if not uuid_id:
+                            ok = False
+                            continue
+                        await self._faiss_db.delete(uuid_id)
+                    if len(docs) >= self.MAX_DUPLICATE_DOCS:
                         ok = False
-                        continue
-                    await self._faiss_db.delete(uuid_id)
-                if len(docs) >= self.MAX_DUPLICATE_DOCS:
-                    ok = False
-                    logger.warning(
-                        f"[Embedding] 同一路径的重复向量超过 {self.MAX_DUPLICATE_DOCS} 条，"
-                        f"本轮已清理一批，可能仍有残留: {path}"
-                    )
+                        logger.warning(f"[Embedding] 同一路径的向量超过单次清理上限，可能仍有残留: {path}")
+                if ok:
+                    self._faiss_aliases.pop(path, None)
             except Exception as e:
                 ok = False
                 logger.warning(f"[Embedding] FaissVecDB 向量删除失败 {path}: {e}")
@@ -566,38 +588,15 @@ class EmbeddingService:
                 out: list[tuple[str, float]] = []
                 for r in results:
                     data = getattr(r, "data", None)
-                    if data is None:
-                        continue
-                    # FaissVecDB 返回的 data 是 {"id": int, "text": str, "metadata": dict}
-                    if isinstance(data, dict):
-                        meta = data.get("metadata", {})
-                        if isinstance(meta, dict):
-                            p = meta.get("path", "")
-                            if p:
-                                out.append((p, float(r.similarity)))
-                        elif isinstance(meta, str):
-                            # metadata 被序列化成了 JSON 字符串
-                            try:
-                                meta_dict = json.loads(meta)
-                                p = meta_dict.get("path", "")
-                                if p:
-                                    out.append((p, float(r.similarity)))
-                            except (json.JSONDecodeError, TypeError):
-                                pass
-                    elif isinstance(data, str):
-                        # data 本身是 JSON 字符串
+                    if isinstance(data, str):
                         try:
-                            data_dict = json.loads(data)
-                            meta = data_dict.get("metadata", {})
-                            if isinstance(meta, dict):
-                                p = meta.get("path", "")
-                            elif isinstance(meta, str):
-                                meta = json.loads(meta)
-                                p = meta.get("path", "") if isinstance(meta, dict) else ""
-                            if p:
-                                out.append((p, float(r.similarity)))
-                        except (json.JSONDecodeError, TypeError):
-                            pass
+                            data = json.loads(data)
+                        except ValueError:
+                            continue
+                    if isinstance(data, dict):
+                        path = self._faiss_path(data.get("metadata"))
+                        if path:
+                            out.append((path, float(r.similarity)))
                 return out
             except Exception as e:
                 logger.warning(f"[Embedding] FaissVecDB 检索失败: {e}")
@@ -830,16 +829,9 @@ class EmbeddingService:
         for doc in existing_docs or []:
             if not isinstance(doc, dict):
                 continue
-            meta = doc.get("metadata", {})
-            if isinstance(meta, str):
-                try:
-                    meta = json.loads(meta)
-                except (json.JSONDecodeError, TypeError):
-                    meta = {}
-            if isinstance(meta, dict):
-                p = meta.get("path", "")
-                if p:
-                    embedded.add(p)
+            path = self._faiss_path(doc.get("metadata"))
+            if path:
+                embedded.add(path)
         return embedded
 
     def _detect_stale_embeddings(
@@ -962,6 +954,7 @@ class EmbeddingService:
             self._faiss_available = None
             self._initialized_faiss = None
 
+        self._faiss_aliases.clear()
         data_dir = Path(self._resolve_data_dir())
         for name in ("emoji_faiss.db", "emoji_faiss.index"):
             path = data_dir / name

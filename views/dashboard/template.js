@@ -1685,7 +1685,7 @@ export const TEMPLATE = `
             </button>
         </div>
         <div class="modal-pad">
-            <p class="hint-text" style="margin:0 0 16px">{{ t('pages.dashboard.characters.hint', '角色由你在管理面板手工归档，VLM 不会识别角色。先创建角色，再点卡片编辑或用批量分配。') }}</p>
+            <p class="hint-text" style="margin:0 0 16px">{{ t('pages.dashboard.characters.hint', '可在图片卡片中修正识别出的角色，也可以选中多张图片批量分配角色。') }}</p>
             <div style="background:var(--bg-main);padding:16px;margin-bottom:20px;border:1px solid var(--gold-dark)">
                 <h3 style="margin:0 0 16px 0;font-size:0.9rem;color:var(--gold-primary);font-family:'Cinzel',serif">{{ t('pages.dashboard.actions.characters', '角色管理') }}</h3>
                 <div class="character-create-row">
@@ -1698,6 +1698,39 @@ export const TEMPLATE = `
                     </button>
                 </div>
             </div>
+            <section class="persona-settings" aria-live="polite">
+                <div v-if="personaSettings.status === 'error'" class="persona-setting-row">
+                    <span>{{ t('pages.dashboard.characters.persona_error', '无法读取人格设置') }}</span>
+                    <button class="codex-btn" @click="syncPersonaSettings()">{{ t('pages.dashboard.characters.retry', '重试') }}</button>
+                </div>
+                <template v-else>
+                    <label class="persona-toggle">
+                        <input type="checkbox" v-model="personaSettings.enabled" :disabled="personaSettings.status !== 'ready'">
+                        {{ t('pages.dashboard.characters.persona_filter', '按人格筛选表情') }}
+                    </label>
+                    <template v-if="personaSettings.enabled">
+                        <p class="hint-text">{{ t('pages.dashboard.characters.persona_hint', '仅使用当前角色和通用图，未绑定时按同名角色匹配。') }}</p>
+                        <div class="persona-settings-list">
+                            <label v-for="row in personaSettings.rows" :key="row.id" class="persona-setting-row">
+                                <span>{{ row.id }}</span>
+                                <select v-model="row.character" class="codex-input" :disabled="personaSettings.status !== 'ready'">
+                                    <option :value="null">{{ t('pages.dashboard.characters.persona_auto', '按人格 ID 匹配') }}</option>
+                                    <option value="">{{ t('pages.dashboard.characters.persona_shared', '仅通用图') }}</option>
+                                    <option v-if="row.character && !characters.some(item => item.key === row.character)" :value="row.character" disabled>
+                                        {{ row.character }} ({{ t('pages.dashboard.characters.removed', '当前角色已移除') }})
+                                    </option>
+                                    <option v-for="item in characters" :key="item.key" :value="item.key">{{ item.name || item.key }} · {{ item.key }}</option>
+                                </select>
+                            </label>
+                            <span v-if="!personaSettings.rows.length" class="hint-text">{{ t('pages.dashboard.characters.persona_empty', '暂无可绑定的人格') }}</span>
+                        </div>
+                    </template>
+                    <button v-if="personaDirty && personaSettings.status !== 'loading'" class="codex-btn primary"
+                        :disabled="personaSettings.status !== 'ready'" @click="syncPersonaSettings(true)">
+                        {{ personaSettings.status === 'saving' ? '…' : t('pages.dashboard.characters.persona_save', '保存人格设置') }}
+                    </button>
+                </template>
+            </section>
             <div style="display:flex;flex-direction:column;gap:8px;max-height:400px;overflow-y:auto">
                 <div v-for="item in characters" :key="item.key" class="character-list-row">
                     <div>

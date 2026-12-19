@@ -2,7 +2,15 @@
 
 > [← Back to README](../../README_EN.md) · [Docs index](README.md) · [中文](../platforms.md)
 
-The plugin itself is platform-agnostic — collecting and sending images works anywhere. The one thing that needs special care is **QQ marketplace stickers** (the paid packs you have to download): every OneBot adapter ships them differently, so they get dedicated handling.
+## Feishu / Lark
+
+Enable both the collection master switch and `lark_steal_images` to collect images from ordinary messages and rich text. This can include screenshots. Keep review enabled or collect selectively with the admin command `/mp 偷` (`/` is the default wake prefix) or the numbered image tool.
+
+Lark sends the original image without QQ GIF conversion. Native stickers can only be collected if the adapter supplies an image component.
+
+## QQ marketplace stickers
+
+Each OneBot adapter represents marketplace stickers differently.
 
 | Adapter | How marketplace stickers arrive | Sticker flag field | `summary` label |
 |:---|:---|:---|:---|

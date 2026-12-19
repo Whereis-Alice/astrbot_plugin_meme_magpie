@@ -486,7 +486,7 @@ class EventHandler:
 
     @staticmethod
     def _get_media_ref(img: Image) -> str:
-        """Extract an existing local path or HTTP URL from an image component.
+        """Extract a local path, HTTP URL or inline image from an image component.
 
         Prefer an attribute that points at an existing local file. A stale
         local path must not shadow a usable URL in another attribute.
@@ -498,10 +498,10 @@ class EventHandler:
                 continue
             ref = str(value)
             candidates.append(ref)
-            if os.path.exists(ref):
+            if not ref.startswith(("base64://", "http://", "https://")) and os.path.isfile(ref):
                 return ref
         for ref in candidates:
-            if ref.startswith(("http://", "https://")):
+            if ref.startswith(("http://", "https://", "base64://")):
                 return ref
         return ""
 

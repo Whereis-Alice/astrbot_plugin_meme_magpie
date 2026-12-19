@@ -31,7 +31,19 @@
     },
     "enable_meme_rerank": {
       "description": "Candidate reranking (may abstain)",
-      "hint": "Off by default. Uses the emotion-analysis or current-session provider. Sends only the current exchange and candidate metadata, not image bytes, paths or history. Independent of query rewriting; adds one model request, with legacy fallback on failure."
+      "hint": "Choose from up to 10 visible candidates or abstain. One extra request uses only this turn and candidate labels. No images, paths or history are sent. Off by default."
+    },
+    "meme_rerank_backend": {
+      "description": "Candidate selection model",
+      "labels": [
+        "Chat model",
+        "AstrBot decision provider"
+      ],
+      "hint": "Chat uses the emotion-analysis provider or the current chat model. Decision uses AstrBot’s decision service. Failed requests fall back to regular retrieval."
+    },
+    "meme_decision_provider_id": {
+      "description": "Decision provider ID",
+      "hint": "Only for AstrBot decision mode. Leave empty for the default under Model providers → Decision, or specify another decision provider ID."
     },
     "meme_rerank_timeout": {
       "description": "Candidate decision timeout (seconds)",
@@ -76,6 +88,18 @@
     "audit_required": {
       "description": "Auto-steal requires approval",
       "hint": "When enabled, auto-stolen images go to the pending pool and require manual approval in the WebUI before being imported. When disabled, images auto-steal directly into the library. Pair with content moderation to avoid low-quality images."
+    },
+    "lark_steal_images": {
+      "description": "Collect Feishu images",
+      "hint": "Collect images from regular Lark messages and rich text posts. Chat filters, probability, cooldown and review still apply. Native stickers are excluded."
+    },
+    "persona_character_isolation": {
+      "description": "Filter by persona",
+      "hint": "Use unassigned stickers and those for the active persona. If the persona is unavailable, use only unassigned stickers."
+    },
+    "persona_character_map": {
+      "description": "Persona to character bindings",
+      "hint": "One persona ID=character key per entry, e.g. alice_chat=alice. Other personas use their own ID as the key."
     },
     "qqofficial_steal_mode": {
       "description": "Sticker capture mode (QQ_Official)",
@@ -753,10 +777,20 @@
         "clear_focus": "Clear focus"
       },
       "characters": {
+        "persona_filter": "Filter by persona",
+        "persona_hint": "Auto-send and search tools use shared stickers and those for the selected character. Unbound personas match a character with the same ID.",
+        "persona_auto": "Match persona ID",
+        "persona_shared": "Shared stickers only",
+        "persona_empty": "No personas available",
+        "persona_save": "Save persona settings",
+        "persona_saved": "Persona settings saved",
+        "persona_error": "Could not load persona settings",
+        "retry": "Retry",
+        "removed": "Removed character",
         "title": "Characters",
         "all": "All characters",
         "unassigned": "Unassigned",
-        "hint": "You assign characters in the dashboard. VLM does not detect them. Create a character first, then edit a card or batch-assign.",
+        "hint": "Edit a card to correct a detected character, or select several images and assign a character in bulk.",
         "manage": "Manage characters",
         "bar_hint": "Filter the library by character. Use Manage characters to add or remove them."
       },

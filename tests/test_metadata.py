@@ -66,7 +66,8 @@ class TestVersion:
         raw = _load_metadata()["astrbot_version"]
         assert isinstance(raw, str) and raw.strip()
         assert not raw.startswith("v")
-        SpecifierSet(raw)  # 非法 specifier 会抛出异常
+        versions = SpecifierSet(raw)
+        assert "4.30.0" in versions and "4.29.4" not in versions
 
 
 class TestDisplayFields:
@@ -118,19 +119,12 @@ class TestDiscoveryFields:
     def test_help_present(self):
         assert str(_load_metadata()["help"]).strip(), "help 必须是非空字符串（指令帮助）"
 
-    def test_pages_have_name_and_title(self):
-        pages = _load_metadata().get("pages")
-        assert isinstance(pages, list) and pages, "pages 必须是非空列表"
-        for page in pages:
-            assert isinstance(page, dict), f"pages 元素必须是映射: {page!r}"
-            assert str(page.get("name", "")).strip(), f"page 缺少非空 name: {page!r}"
-            assert str(page.get("title", "")).strip(), f"page 缺少非空 title: {page!r}"
-
-    def test_page_names_have_corresponding_directories(self):
-        pages_dir = REPO_ROOT / "pages"
-        if not pages_dir.is_dir():
-            return
-        for page in _load_metadata().get("pages", []):
-            page_dir = pages_dir / page["name"]
-            assert page_dir.is_dir(), f"pages 元数据声明的页面目录不存在: {page_dir}"
-            assert (page_dir / "index.html").is_file(), f"页面缺少 index.html: {page_dir}"
+    def test_dashboard_view_is_installable(self):
+        views = _load_metadata()["views"]
+        assert isinstance(views, list) and views
+        dashboard = next(view for view in views if view["name"] == "dashboard")
+        assert dashboard["target"] == "plugin_page"
+        assert dashboard["title"].strip()
+        root = REPO_ROOT / "views" / dashboard["name"]
+        assert (root / "index.html").is_file()
+        assert "window.AstrBotPluginView" in (root / "app.js").read_text(encoding="utf-8")

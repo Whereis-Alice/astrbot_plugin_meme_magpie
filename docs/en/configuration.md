@@ -19,6 +19,14 @@ Everything is editable in the AstrBot plugin config page. The notable ones:
 | Sticker detection (QQ Official) | `cdn_only` | QQ official images carry no OneBot sticker flag: `all_images` / `cdn_only` / `gif_only` |
 | LLM parameter policy | `merge` | See [LLM-driven sticker usage](llm-tools.md#letting-the-model-fill-in-the-metadata) |
 
+Lark automatic collection also requires `lark_steal_images` (default `false`). Ordinary screenshots may enter the review queue. See [Platforms](platforms.md).
+
+## Persona filtering
+
+`persona_character_isolation` is off by default. When enabled, automatic selection, LLM search and sending, cross-plugin search and export use only the current character and unassigned stickers. Chat visibility still applies. If the persona cannot be resolved, only unassigned stickers are eligible. The dashboard continues to show the full library.
+
+Set one `personaID=characterKey` per entry in `persona_character_map`. For example, `Alice=cat` selects the cat character and `Alice=` allows only shared stickers. Remove the entry to match the persona ID automatically. You can also set this in [Characters](webui.md).
+
 ## Sending
 
 | Setting | Default | Description |
@@ -51,9 +59,12 @@ Neither mode modifies the bot's actual reply text; the only difference is whethe
 ### Optional candidate reranking
 
 `enable_meme_rerank` defaults to `false`. When enabled, existing search supplies up to
-10 visible candidates. The emotion-analysis provider (or the current session provider
-when unset) chooses a candidate ID or `none`, checking overlay text, speaker intent,
-work, character and context. An explicit `none` never triggers a random replacement.
+10 visible candidates. Set `meme_rerank_backend` to choose how the plugin ranks them.
+
+- `chat` (default) uses the emotion-analysis provider or the current session provider if unset.
+- `decision` uses AstrBot's decision service. Leave `meme_decision_provider_id` blank to use its default provider or specify a provider ID.
+
+The model considers overlay text, speaker intent, work, character and context. An explicit `none` never triggers a random replacement.
 No TypeSafe account or additional API key is required.
 
 - Independent of query rewriting. Successful decisions replace the old query/selection chain; failed requests or invalid IDs fall back to that chain.

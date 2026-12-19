@@ -796,6 +796,8 @@ class MemeSmartSelectService:
 
     def _should_send_file_directly(self, event: AstrMessageEvent) -> bool:
         """Prefer local file sends when GIF coercion is disabled and the adapter is friendly."""
+        if get_event_platform_name(event) == "lark":
+            return True
         if getattr(self.plugin, "send_meme_as_gif", True):
             return False
 

@@ -27,6 +27,7 @@ from PIL import Image
 from astrbot.api import logger
 
 from ..events.event_context import unwrap_event
+from ..events.persona_library import character_allowed, prepare_persona_scope
 from ..util.normalization import canonicalize_path, normalize_label_list, normalize_scope_mode
 
 MEME_ASSET_API_VERSION = 1
@@ -264,6 +265,7 @@ class MemeAssetExportService:
             raise MemeAssetExportError("provider_unavailable", "插件正在关闭")
 
         event = unwrap_event(event)
+        await prepare_persona_scope(self.plugin, event)
         candidate = self._select_candidate(event, emoji_id)
         stored_path, entry = self._resolve_entry(candidate)
         self._check_permission(entry, event)
@@ -776,6 +778,8 @@ class MemeAssetExportService:
                     # objects; the scope check below remains mandatory.
                     pass
 
+        if not character_allowed(self.plugin, event, entry):
+            raise MemeAssetExportError("scope_denied", "当前人格不能使用该表情包")
         scope = normalize_scope_mode(entry.get("scope_mode")) or "public"
         if scope != "local":
             return

@@ -19,6 +19,14 @@
 | 表情收录模式（QQ_Official） | `cdn_only` | QQ 官方机器人平台的图片没有 OneBot 的表情标记：`all_images` 全收 / `cdn_only` 只收带表情 CDN 特征的 / `gif_only` 只收 GIF |
 | LLM 偷图参数采纳策略 | `merge` | 详见 [LLM 工具与元数据回填](llm-tools.md#让-llm-自己填元数据) |
 
+飞书自动收集还需打开 `lark_steal_images`（默认 `false`）。普通截图也可能进入审核区，详见[平台说明](platforms.md)。
+
+## 人格表情库
+
+`persona_character_isolation` 默认关闭。打开后，自动选图、LLM 工具检索与发送、跨插件检索与导出仅允许当前人格对应的角色图和没有角色标注的通用图。群聊和私聊作用域仍然生效。人格不可用或解析失败时只用通用图。管理面板仍显示完整图库。
+
+`persona_character_map` 每项填一个 `人格ID=角色键`，例如 `Alice=cat`。`Alice=` 表示仅用通用图。删除该条后按人格 ID 匹配角色。也可在[角色管理](webui.md)设置。
+
 ## 发图
 
 | 配置项 | 默认 | 说明 |
@@ -42,8 +50,11 @@
 
 | 配置项 | 默认 | 说明 |
 |:---|:---|:---|
-| 智能提取检索词 | `true` | `true` = LLM 模式（推荐）：轻量模型从 Bot 回复里提取检索词和情绪先验；`false` = 被动检索模式：直接用回复原文检索，不多花一次调用 |
-| 情绪分析专用模型 | `""` | 留空用当前会话默认模型 |
+`enable_meme_rerank` 默认 `false`。开启后从检索结果中取最多 10 张可见候选，由 `meme_rerank_backend` 选择判断方式。
+
+- `chat`（默认）使用情绪分析专用模型，未指定时使用当前会话模型。
+- `decision` 调用 AstrBot 原生判断服务。`meme_decision_provider_id` 留空沿用 AstrBot 的判断提供商，也可单独指定提供商 ID。
+
 | 情绪分析提示词 | 内置 | 留空使用内置模板 |
 
 两种模式**都不会修改 LLM 原本的回复内容**，区别只在多不多一次轻量模型调用。

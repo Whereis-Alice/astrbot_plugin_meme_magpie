@@ -2,7 +2,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const source = fs.readFileSync(path.join(__dirname, '../../pages/dashboard/app.js'), 'utf8');
+const source = fs.readFileSync(path.join(__dirname, '../../views/dashboard/app.js'), 'utf8');
 const start = source.indexOf('        let imageRequestId = 0;');
 const end = source.indexOf('        const fetchEmotions =', start);
 assert.ok(start > 0 && end > start, 'Gallery request implementation not found');

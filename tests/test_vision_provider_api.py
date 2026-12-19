@@ -25,9 +25,8 @@ def _provider(provider_id, modalities):
 
 
 def _make_api(monkeypatch, *, method="GET", payload=None, primary="legacy", fallbacks=()):
-    request = SimpleNamespace(method=method, get_json=AsyncMock(return_value=payload))
+    request = SimpleNamespace(method=method, json=AsyncMock(return_value=payload))
     monkeypatch.setattr(api_module, "request", request)
-    monkeypatch.setattr(api_module, "jsonify", lambda value: value)
     config = SimpleNamespace(
         vision_provider_id=primary,
         vision_provider_ids=list(fallbacks),
@@ -73,7 +72,7 @@ def test_get_returns_selection_effective_chain_and_safe_model_names(monkeypatch)
     assert "api_key" not in encoded
     assert "secret-provider" not in encoded
     update.assert_not_called()
-    request.get_json.assert_not_awaited()
+    request.json.assert_not_awaited()
 
 
 def test_get_automatic_mode_reports_framework_current_and_discovered_models(monkeypatch):
@@ -144,7 +143,7 @@ def test_post_rejects_invalid_types_without_changing_configuration(monkeypatch, 
 
 def test_post_rejects_unreadable_json_without_changing_configuration(monkeypatch):
     api, update, request = _make_api(monkeypatch, method="POST")
-    request.get_json.side_effect = ValueError("malformed JSON")
+    request.json.side_effect = ValueError("malformed JSON")
     response, status = asyncio.run(api.handle_vision_providers())
     assert status == 400
     assert response["success"] is False

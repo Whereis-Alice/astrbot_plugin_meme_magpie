@@ -21,6 +21,10 @@ The library filters by both primary category and secondary emotions. A sticker c
 
 > **Careful**: deleting a category in the WebUI deletes every image file in it.
 
+## Persona settings
+
+Open character management in the library and turn on persona filtering. For each persona choose automatic ID matching, a character or shared images only. Save the settings. Switch back to automatic matching to remove a manual binding. The panel lists persona names and bindings without revealing prompts.
+
 ## Cross-page select-all, page size and clearing the library
 
 Both areas support **cross-page selection**: once batch mode is on, paging never drops what you already selected, and the bottom bar keeps showing "Selected N" plus a clear-selection button.

@@ -58,6 +58,17 @@ class DatabaseService:
         # 异步锁，保护并发写入
         self._write_lock = asyncio.Lock()
 
+    async def repair_storage_paths(self, root: Path) -> tuple[int, int]:
+        """Run before orphan cleanup and before starting any background writers."""
+        from .storage_paths import repair_moved_images
+
+        def repair():
+            with self._get_connection() as conn:
+                return repair_moved_images(conn, root)
+
+        async with self._write_lock:
+            return await asyncio.to_thread(repair)
+
     def _ensure_db_dir(self) -> None:
         """确保数据库目录存在。"""
         try:

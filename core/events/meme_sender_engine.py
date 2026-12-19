@@ -13,6 +13,7 @@ from ..processing.natural_emotion_analyzer import EmotionQuery
 from ..search.candidate_reranker import MemeCandidateReranker, MemeDecision
 from ..util.command_hint import command_like_pattern
 from .event_context import get_event_session_key, normalize_event_value
+from .persona_library import prepare_persona_scope
 
 
 class _MemeTurnState:
@@ -577,6 +578,7 @@ class MemeSenderEngine:
             delay = self.get_meme_send_delay(text, task_start)
             if delay > 0:
                 await asyncio.sleep(delay)
+                await prepare_persona_scope(self.plugin, event)
 
             turn_state = self.emoji_turn_state(event)
             if (

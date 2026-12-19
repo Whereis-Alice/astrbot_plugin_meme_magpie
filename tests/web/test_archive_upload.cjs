@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 async function main() {
-    const source = fs.readFileSync(path.join(__dirname, '../../pages/dashboard/archive-upload.js'), 'utf8');
+    const source = fs.readFileSync(path.join(__dirname, '../../views/dashboard/archive-upload.js'), 'utf8');
     const { uploadArchive } = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
     const bytes = Buffer.alloc(1200000, 42);
     const file = new File([bytes], 'backup.zip');

@@ -51,6 +51,7 @@ def test_loaded_hook_schedules_embedding_startup_once():
             initialize=AsyncMock(), backfill_existing=AsyncMock(return_value=0)
         )
         plugin.plugin_config = types.SimpleNamespace(enable_embedding_search=True)
+        plugin.maintenance = types.SimpleNamespace(restore_pending=False)
         plugin.task_scheduler = TaskScheduler()
         plugin.meme_selector = types.SimpleNamespace(
             _smart_select_service=types.SimpleNamespace(_embedding_service=embedding)

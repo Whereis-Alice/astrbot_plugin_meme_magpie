@@ -1,14 +1,20 @@
 """图片下载服务：负责 HTTP 下载、连接池管理和超时处理。"""
 
 import asyncio
+import base64
+import io
 import os
 import shutil
 import tempfile
+from pathlib import Path
 from typing import Any
 
 import aiohttp
+from PIL import Image
 
 from astrbot.api import logger
+
+from ..util.safe_io import safe_remove_file
 
 
 class ImageDownloadService:
@@ -97,6 +103,51 @@ class ImageDownloadService:
                 ext = original_ext
         return ext, is_gif
 
+    MAX_INLINE_BYTES = 32 * 1024 * 1024
+
+    @classmethod
+    def _write_inline(cls, ref: str, directory: Path | None) -> tuple[str, bool]:
+        """Decode AstrBot Image.fromBase64 without re-encoding animated files."""
+        if len(ref) - len("base64://") > 4 * ((cls.MAX_INLINE_BYTES + 2) // 3):
+            raise ValueError("inline image too large")
+        data = base64.b64decode(ref.removeprefix("base64://"), validate=True)
+        if not data or len(data) > cls.MAX_INLINE_BYTES:
+            raise ValueError("invalid inline image length")
+        with Image.open(io.BytesIO(data), formats=("GIF", "PNG", "JPEG", "WEBP", "BMP")) as image:
+            image.verify()
+        ext, is_gif = cls.detect_file_type("", data)
+        dest = tempfile.NamedTemporaryFile(dir=directory, suffix=ext, delete=False)
+        try:
+            with dest:
+                dest.write(data)
+        except OSError:
+            Path(dest.name).unlink(missing_ok=True)
+            raise
+        return dest.name, is_gif
+
+    @classmethod
+    async def stage_inline(cls, ref: str, directory: Path | None = None) -> tuple[str | None, bool]:
+        """Own the staged file even if the event is cancelled during a disk write."""
+        job = asyncio.get_running_loop().run_in_executor(None, cls._write_inline, ref, directory)
+        try:
+            return await asyncio.shield(job)
+        except asyncio.CancelledError:
+            # A worker thread keeps writing after cancellation. Do not release
+            # the queue's staging lock until it has closed its file.
+            while not job.done():
+                try:
+                    await asyncio.shield(job)
+                except asyncio.CancelledError:
+                    continue
+                except Exception:
+                    break
+            if not job.cancelled() and job.exception() is None:
+                await safe_remove_file(job.result()[0])
+            raise
+        except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as exc:
+            logger.warning(f"跳过无效或过大的内嵌图片 ({type(exc).__name__})")
+            return None, False
+
     async def download_to_temp(
         self, url: str, *, log_download: bool = False
     ) -> tuple[str | None, bool]:
@@ -108,6 +159,10 @@ class ImageDownloadService:
         if not url or not isinstance(url, str):
             return None, False
 
+        if url.startswith("base64://"):
+            return await self.stage_inline(url)
+        if not url.startswith(("http://", "https://")):
+            return None, False
         try:
             session = await self.get_session()
             async with session.get(
@@ -160,7 +215,7 @@ class ImageDownloadService:
 
         # 检查是否已经是本地文件路径
         for candidate in (img_path, img_file, img_url):
-            if candidate and os.path.exists(candidate):
+            if candidate and not str(candidate).startswith(("base64://", "http://", "https://")) and os.path.isfile(candidate):
                 try:
                     ext, is_gif = self.detect_local_file_type(candidate)
                 except OSError:
@@ -191,9 +246,10 @@ class ImageDownloadService:
                 )
                 return temp_path, is_gif
 
-        # 回退到 HTTP 下载
-        url = img_url or img_file
-        return await self.download_to_temp(url, log_download=True)
+        for ref in (img_url, img_file, img_path):
+            if isinstance(ref, str) and ref.startswith(("base64://", "http://", "https://")):
+                return await self.download_to_temp(ref, log_download=True)
+        return None, False
 
     async def download_url_to_temp(self, url: str) -> tuple[str | None, bool]:
         """从 URL 下载文件到临时文件，返回 (temp_path, is_gif)。"""

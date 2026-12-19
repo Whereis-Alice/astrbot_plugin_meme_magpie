@@ -87,8 +87,7 @@ def test_category_api_rejects_entire_batch_before_saving(tmp_path, monkeypatch):
     async def data():
         return {"categories": ["happy", "../escape"]}
 
-    monkeypatch.setattr(module, "request", SimpleNamespace(get_json=data))
-    monkeypatch.setattr(module, "jsonify", lambda body: body)
+    monkeypatch.setattr(module, "request", SimpleNamespace(json=data))
     assert asyncio.run(api._categories_update())["success"] is False
     assert not saved and not list(tmp_path.iterdir())
 

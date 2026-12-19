@@ -69,6 +69,7 @@ class MaintenanceService:
         self._tasks: list[asyncio.Task] = []
         # 容量超限告警去重：同一个数量只提醒一次，避免每小时刷日志
         self._capacity_warned_count: int = -1
+        self.restore_pending = False
 
     @staticmethod
     def _norm_path(value: object) -> str:
@@ -113,11 +114,31 @@ class MaintenanceService:
 
     async def run_startup_cleanup(self) -> None:
         """启动阶段调用：执行一次性清理（遗留文件 + 孤儿扫描）。"""
+        self.restore_pending = True
+        repair = getattr(self.plugin.db_service, "repair_storage_paths", None)
+        if callable(repair):
+            try:
+                restored, pending = await repair(self.plugin.base_dir)
+            except Exception:
+                logger.exception("[图库恢复] 路径检查失败，本次启动跳过清理")
+                return
+            if restored:
+                logger.info(f"[图库恢复] 已修复 {restored} 张图片及其关联记录")
+            if pending:
+                logger.warning(
+                    f"[图库恢复] {pending} 条路径待核对，跳过启动清理。"
+                    "请补齐 categories 和 pending 目录后重载插件。"
+                )
+                return
+        self.restore_pending = False
         await self._clean_legacy_files()
         await self._cleanup_orphans()
 
     def start_periodic_tasks(self) -> None:
         """注册并启动周期任务。"""
+        if self.restore_pending:
+            logger.warning("[图库恢复] 补齐图片并重载前，暂停定时清理和容量淘汰")
+            return
         scheduler = getattr(self.plugin, "task_scheduler", None)
         if scheduler is None:
             logger.warning("[Maintenance] task_scheduler 未初始化，跳过周期任务")

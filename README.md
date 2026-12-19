@@ -7,8 +7,8 @@
 **让 AstrBot 顺手把群里刷过的表情包偷进图库，聊天时按情绪挑一张发出来。**
 
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL%20v3-blue.svg)](LICENSE)
-![Python](https://img.shields.io/badge/Python-3.10%2B-blue)
-![AstrBot](https://img.shields.io/badge/AstrBot-%E2%89%A54.24.1-green)
+![Python](https://img.shields.io/badge/Python-3.12%2B-blue)
+![AstrBot](https://img.shields.io/badge/AstrBot-%E2%89%A54.30.0-green)
 ![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux-lightgrey)
 
 **语言 / Language**：[中文](README.md) · [English](README_EN.md)
@@ -42,6 +42,8 @@
 | **视觉识别** | VLM 输出结构化结果：分类、标签、使用场景、图上文字、情绪、角色、作品 |
 | **语义检索** | 文本嵌入向量 + 图上文字 + 使用场景匹配，嵌入不可用时自动降级 BM25 |
 | **情绪匹配** | 从 Bot 这条回复里提取情绪和检索词，挑一张情绪对得上的图 |
+| **人格表情库** | 可按当前人格筛选角色图，并共享没有角色标注的通用图 |
+| **飞书 / Lark** | 支持收发普通图片和按序号收图，自动收集需单独开启 |
 | **LLM 工具** | 对话中 LLM 可以自己检索、发送、收录表情包，并顺手写清作品与角色 |
 | **跨插件联动** | 向论坛、图床等插件提供带权限校验的结构化候选和短期资源句柄 |
 | **官QQ图文** | 原生 Markdown 在同一条消息里上文字、下表情，并兼容 OutputProSplit 分段 |

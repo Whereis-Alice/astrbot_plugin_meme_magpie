@@ -23,7 +23,6 @@ async def test_pending_stats_uses_real_config_capacity(monkeypatch):
     api = _build_api([])
     api.plugin.plugin_config.steal_pool_capacity = 40
     api.plugin.db_service = types.SimpleNamespace(count_pending=lambda: 40)
-    monkeypatch.setattr(plugin_api, "jsonify", lambda data: data)
     result = await api.handle_pending_stats()
 
     assert result["stats"] == {"pending": 40, "capacity": 40, "paused": True}
@@ -38,9 +37,8 @@ async def test_pending_categories_hide_zero_counts_but_keep_current_filter(monke
     api.plugin.db_service = types.SimpleNamespace(
         get_pending_paginated=lambda **kwargs: ([], 0, {"happy": 3})
     )
-    monkeypatch.setattr(plugin_api, "jsonify", lambda data: data)
     monkeypatch.setattr(plugin_api, "request", types.SimpleNamespace(
-        args=types.SimpleNamespace(get=lambda key, default=None, **_: {
+        query=types.SimpleNamespace(get=lambda key, default=None, **_: {
             "category": "angry", "q": "猫",
         }.get(key, default))
     ))

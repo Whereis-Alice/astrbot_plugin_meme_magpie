@@ -16,6 +16,7 @@ from typing import Any
 from astrbot.api import logger
 
 from ..events.event_context import unwrap_event
+from ..events.persona_library import prepare_persona_scope
 from ..util.normalization import (
     canonicalize_path,
     normalize_label_list,
@@ -87,6 +88,7 @@ class MemeCandidateSearchService:
             requested_limit * (4 if filters else 1),
         )
 
+        await prepare_persona_scope(self.plugin, event)
         idx = await self._load_index()
         try:
             raw_results = await self._search_meme_candidates(

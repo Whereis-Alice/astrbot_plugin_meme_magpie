@@ -17,5 +17,5 @@
 *.zip binary
 
 # GitHub 语言统计：WebUI 与测试不代表插件主体语言。
-pages/dashboard/* linguist-vendored
+views/dashboard/* linguist-vendored
 tests/* linguist-detectable=false

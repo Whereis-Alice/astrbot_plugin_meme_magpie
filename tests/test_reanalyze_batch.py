@@ -935,7 +935,7 @@ def _desc_api(index=None, rows=None, pending_total=None, pending_error=False):
 
 
 class _Args:
-    """伪造 quart 的 request.args，支持 get(key, default, type=int)。"""
+    """伪造 AstrBot 的 request.query，支持 get(key, default, type=int)。"""
 
     def __init__(self, values):
         self._values = {k: str(v) for k, v in (values or {}).items()}
@@ -954,14 +954,13 @@ class _Args:
 
 @pytest.fixture()
 def api_query(monkeypatch):
-    """jsonify 直接回传 dict；返回的函数用来伪造 querystring。"""
-    monkeypatch.setattr(plugin_api_module, "jsonify", lambda payload: payload)
+    """返回的函数用来伪造 querystring。"""
 
     def _set(**query):
         monkeypatch.setattr(
             plugin_api_module,
             "request",
-            types.SimpleNamespace(args=_Args(query), method="GET"),
+            types.SimpleNamespace(query=_Args(query), method="GET"),
         )
 
     _set()

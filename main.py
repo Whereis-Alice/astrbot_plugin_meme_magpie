@@ -1,9 +1,11 @@
 import asyncio
 import json
 import os
+import re
 import time
 from pathlib import Path
 from typing import Any
+from urllib.request import url2pathname
 
 from PIL import Image
 
@@ -28,6 +30,7 @@ from .core.events.event_handler import EventHandler
 from .core.events.meme_sender_engine import MemeSenderEngine
 from .core.db.index_manager import IndexManager
 from .core.events.event_context import unwrap_event
+from .core.events.persona_library import prepare_persona_scope
 from .core.processing.natural_emotion_analyzer import SmartEmotionMatcher
 from .core.processing.image_processor_service import ImageProcessorService
 from .core.processing.llm_meme_hints import LlmMemeHints
@@ -875,6 +878,7 @@ class Main(Star):
                 yield "搜索失败：当前群聊已禁用表情包功能"
                 return
 
+            await prepare_persona_scope(self, event)
             if self.db_service.count_total() > 0:
                 idx = self.db_service.get_index_cache_readonly()
             else:
@@ -1043,8 +1047,9 @@ class Main(Star):
                 yield f"发送失败：reason=file_missing。表情包文件已丢失。\n你选择的是：编号 {emoji_id}，分类 {emotion}，描述 {desc}\n请重新搜索并选择其他表情包。"
                 return
 
+            await prepare_persona_scope(self, event)
             if not self.meme_selector.is_path_allowed_for_event(path, event):
-                yield "发送失败：reason=scope_denied。该表情包被限制为仅来源会话可发送，请选择 public 表情或重新搜索。"
+                yield "发送失败：reason=scope_denied。当前会话或人格不能使用该表情包，请重新搜索。"
                 return
 
             logger.info(f"[Tool] 发送选中的表情包: {path} (emotion={emotion})")
@@ -1103,12 +1108,12 @@ class Main(Star):
         - 只有把握时才填；不确定就留空，不要编造，也不要填"未知""不知道"之类的占位词。
 
         注意：
-        - image_ref 必须从当前消息中已有的图片 URL 或文件路径中选择，必填。
+        - image_ref 必填，按当前消息中图片的顺序传 image_1、image_2 等，无需传图片数据。
         - 工具返回结果会标注哪些字段来自你的参数、哪些由视觉模型补全，可用于向用户说明。
-        - 图片内容审核不可被参数绕过；当偷取总开关关闭或当前会话被黑白名单禁用时，本工具会拒绍入库。
+        - 图片内容审核不可被参数绕过；当偷取总开关关闭或当前会话被黑白名单禁用时，本工具会拒绝入库。
 
         Args:
-            image_ref(string): 图片 URL 或文件路径，从当前消息已有的 Image URL 中选择。必填。
+            image_ref(string): 当前消息中的图片序号，如 image_1 表示第一张。也可用消息里的图片 URL 或路径。必填。
             emotion(string): 情绪分类，如 happy/sad/angry/troll，也可写中文"开心""无语"。不确定就留空。
             work(string): 作品名，即图片出自哪部动画/游戏/漫画，如"排球少年""原神"。
             character(string): 角色名，只填一个主要角色，如"五条悟""刻晴"。
@@ -1119,6 +1124,8 @@ class Main(Star):
             scenes(string): 适合发送的场景，最多 2 个，逗号分隔，如"被吐槽时,认输时"。
         """
         event = unwrap_event(event)
+        temp_path = None
+        is_temp = False
         try:
             if not self.plugin_config.steal_meme:
                 yield "偷取失败：表情包偷取功能未开启，请先在插件配置中启用"
@@ -1169,23 +1176,20 @@ class Main(Star):
                 event, image_ref, event_handler
             )
             if not image_ref:
-                yield "偷取失败：缺少 image_ref 参数，请提供当前消息中的图片 URL"
+                yield "偷取失败：未找到指定图片，请按当前消息中的图片顺序传 image_1、image_2 等"
                 return
 
-            logger.info(f"[Tool] LLM 请求偷取: ref={image_ref[:80]}")
+            logger.info(f"[Tool] LLM 请求偷取图片，来源={source}")
 
             # 下载图片
-            if image_ref.startswith("http://") or image_ref.startswith("https://"):
+            if image_ref.startswith(("http://", "https://", "base64://")):
                 temp_path, _is_gif = await event_handler._download_to_temp(image_ref, log_download=True)
                 if not temp_path or not os.path.exists(temp_path):
-                    yield f"偷取失败：无法下载图片 {image_ref[:100]}"
+                    yield "偷取失败：无法读取图片"
                     return
                 is_temp = True
             elif image_ref.startswith("file:///"):
-                local_path = image_ref[8:]
-                if len(local_path) > 2 and local_path[0] == "/" and local_path[2] == ":":
-                    local_path = local_path[1:]
-                temp_path = os.path.abspath(local_path)
+                temp_path = os.path.abspath(url2pathname(image_ref[7:]))
                 is_temp = False
             else:
                 temp_path = os.path.abspath(image_ref)
@@ -1209,6 +1213,7 @@ class Main(Star):
             if not precheck_ok:
                 if is_temp:
                     await safe_remove_file(temp_path)
+                    is_temp = False
                 yield f"偷取失败：{precheck_reason}"
                 return
 
@@ -1263,6 +1268,9 @@ class Main(Star):
             logger.error(f"[Tool] 偷取表情包失败: {e}", exc_info=True)
             yield f"偷取出错：{e}"
             return
+        finally:
+            if is_temp and temp_path and os.path.exists(temp_path):
+                await safe_remove_file(temp_path)
 
     async def _resolve_steal_image_ref(
         self,
@@ -1281,13 +1289,21 @@ class Main(Star):
         """
         explicit_ref = str(image_ref or "").strip()
 
-        # 1. URL 形式（http/https/file 协议）直接信任 LLM 传入
-        if explicit_ref and (
-            explicit_ref.startswith("http://")
-            or explicit_ref.startswith("https://")
-            or explicit_ref.startswith("file:")
-        ):
+        # 只对 Image 计数。序号无效时不能退回到第一张或 QQ 商城表情。
+        if re.fullmatch(r"image_[+-]?[0-9]+", explicit_ref) or explicit_ref.startswith("base64://"):
+            images = (c for c in event.get_messages() if isinstance(c, MessageImage))
+            for number, image in enumerate(images, 1):
+                if explicit_ref == f"image_{number}":
+                    return EventHandler._get_media_ref(image), "llm_tool"
+                if explicit_ref.startswith("base64://") and EventHandler._get_media_ref(image) == explicit_ref:
+                    return explicit_ref, "llm_tool"
+            return "", "llm_tool"
+
+        # 1. 保留远程图片接口。本地路径必须来自消息组件。
+        if explicit_ref.startswith(("http://", "https://")):
             return explicit_ref, "llm_tool"
+        if explicit_ref.startswith("file:///"):
+            explicit_ref = url2pathname(explicit_ref[7:])
 
         # 2. 尝试把显式 ref 解析为消息内某张图片的真实位置
         resolved_explicit = ""
@@ -1297,6 +1313,8 @@ class Main(Star):
             )
             if resolved_explicit:
                 return resolved_explicit, "llm_tool"
+            if os.path.isabs(explicit_ref) or os.path.isfile(explicit_ref):
+                return "", "llm_tool"
 
         # 3. 未提供 ref 或 ref 解析失败：取当前消息中第一张可用图片
         try:
@@ -1353,8 +1371,10 @@ class Main(Star):
             if ref_basename:
                 for attr in ("url", "file", "path"):
                     value = str(getattr(comp, attr, "") or "").strip()
-                    if not value:
+                    if not value or value.startswith("base64://"):
                         continue
+                    if value.startswith("file:///"):
+                        value = url2pathname(value[7:])
                     value_norm = value.replace("\\", "/").split("?", 1)[0].split("#", 1)[0]
                     value_basename = value_norm.rsplit("/", 1)[-1]
                     if value_basename and value_basename == ref_basename:
@@ -1364,7 +1384,7 @@ class Main(Star):
             if os.path.isabs(image_ref):
                 for attr in ("file", "path"):
                     value = str(getattr(comp, attr, "") or "").strip()
-                    if value and canonicalize_path(value) == canonicalize_path(image_ref):
+                    if value and not value.startswith("base64://") and canonicalize_path(value) == canonicalize_path(image_ref):
                         return value
 
             # c. 调用组件自身方法把图片落到本地，返回真实可读路径
@@ -1402,7 +1422,7 @@ class Main(Star):
         if scope and target_id:
             extra_meta["origin_target"] = f"{scope}:{target_id}"
 
-        if image_ref.startswith("http://") or image_ref.startswith("https://"):
+        if image_ref.startswith(("http://", "https://")):
             extra_meta["origin_url"] = image_ref
         if source:
             extra_meta["source"] = source
@@ -1619,6 +1639,7 @@ class Main(Star):
 
         if not engine.is_new_message_turn(event) or not self._claim_auto_emoji_turn(event):
             return False
+        await prepare_persona_scope(self, event)
         turn_state.passive_reply = text
         user_message = ""
         try:
@@ -1682,11 +1703,16 @@ class Main(Star):
                     self.plugin_config.DEFAULT_CATEGORIES
                 )
             )
+            # The old category mover only understands loose files and JSON.
+            # Moving SQLite-managed files here would invalidate their primary keys.
+            if not self.db_service.count_total():
+                await self.image_processor_service._auto_migrate_categories()
+            await self.index_manager.load_index()
+            await self.maintenance.run_startup_cleanup()
             try:
                 await self.source_service.initialize()
             except Exception as e:
                 logger.warning(f"[MemeThief] 外部源服务初始化失败: {e}")
-            await self.image_processor_service._auto_migrate_categories()
             self._auto_merge_existing_categories()
             try:
                 plugin_dir = Path(__file__).parent
@@ -1703,9 +1729,7 @@ class Main(Star):
                     self._apply_prompts(prompts)
             except Exception as e:
                 logger.error(f"初始化提示词失败: {e}")
-            await self.index_manager.load_index()
             await self._migrate_blacklist_to_db()
-            await self.maintenance.run_startup_cleanup()
             self._sync_image_processor_from_runtime()
             self._sync_similarity_weights()  # 启动时把持久化的文字距离权重同步到 text_similarity 模块
             self.maintenance.start_periodic_tasks()
@@ -1733,6 +1757,7 @@ class Main(Star):
     def _schedule_embedding_startup(self) -> None:
         if (
             self._terminated or self._embedding_startup_scheduled
+            or getattr(self.maintenance, "restore_pending", False)
             or not self.plugin_config.enable_embedding_search
         ):
             return

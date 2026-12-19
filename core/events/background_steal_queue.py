@@ -197,17 +197,14 @@ class BackgroundStealQueue:
 
     async def _stage_force_local(self, descriptor: dict[str, Any]) -> bool:
         ref = descriptor["media_ref"]
-        if not ref or not os.path.isfile(ref):
-            logger.warning(f"强制收录暂存失败：媒体不存在 ref={ref[:120]}")
-            return False
         staged_path = ""
         async with self._staging_lock:
             if not self._accepting:
                 return False
             try:
-                suffix = self._staging_suffix(ref)
-                staged_path = str(self.staging_dir / f"{uuid.uuid4().hex}{suffix.lower()}")
-                await self._copy_file(ref, staged_path)
+                staged_path = await self._snapshot_media(ref)
+                if not staged_path:
+                    return False
                 if not self._accepting:
                     await safe_remove_file(staged_path)
                     return False
@@ -373,21 +370,36 @@ class BackgroundStealQueue:
                 copy_future.exception()
             raise
 
+    async def _snapshot_media(self, ref: str) -> str:
+        if ref.startswith("base64://"):
+            path, _ = await ImageDownloadService.stage_inline(ref, self.staging_dir)
+            return path or ""
+        if not ref or not os.path.isfile(ref):
+            logger.warning("收图暂存失败，媒体文件不存在")
+            return ""
+        path = self.staging_dir / f"{uuid.uuid4().hex}{self._staging_suffix(ref).lower()}"
+        try:
+            await self._copy_file(ref, str(path))
+        except (asyncio.CancelledError, Exception):
+            await safe_remove_file(str(path))
+            raise
+        return str(path)
+
     async def _stage_local_descriptor(self, descriptor: dict[str, Any]) -> bool:
         ref = str(descriptor.get("media_ref") or "")
-        if not ref or not os.path.exists(ref):
-            logger.warning(f"后台偷图暂存失败：媒体不存在 ref={ref[:120]}")
-            return False
-
         async with self._staging_lock:
             if not self._accepting:
                 return False
+            # Avoid decoding and writing a large inline image just to discard
+            # it. Forced captures use their own backlog and bypass this gate.
+            if self._queue.full():
+                logger.warning("[MemeThief] 后台偷图队列已满，暂存前丢弃任务")
+                return False
             staged_path = ""
             try:
-                suffix = self._staging_suffix(ref)
-                staged = self.staging_dir / f"{uuid.uuid4().hex}{suffix.lower()}"
-                await self._copy_file(ref, str(staged))
-                staged_path = str(staged)
+                staged_path = await self._snapshot_media(ref)
+                if not staged_path:
+                    return False
 
                 # stop() may have started while the copy thread was running.
                 if not self._accepting:
@@ -417,7 +429,7 @@ class BackgroundStealQueue:
                     await safe_remove_file(staged_path)
                 raise
             except Exception as exc:
-                logger.error(f"后台偷图本地暂存失败 ref={ref[:120]}: {exc!r}", exc_info=exc)
+                logger.error(f"后台偷图本地暂存失败: {exc!r}", exc_info=exc)
                 if staged_path:
                     await safe_remove_file(staged_path)
                 return False
@@ -432,75 +444,30 @@ class BackgroundStealQueue:
 
     async def _stage_and_enqueue(self, descriptors: list[dict[str, Any]]) -> None:
         handler = getattr(self.plugin, "event_handler", None)
-        if handler is None:
-            return
         for descriptor in descriptors:
             if not self._accepting:
                 return
-            source_path = ""
-            source_is_temp = False
-            staged_path = ""
+            ref = str(descriptor.get("media_ref") or "")
+            if not ref.startswith(("http://", "https://")):
+                await self._stage_local_descriptor(descriptor)
+                continue
+            if handler is None:
+                continue
+            if self._queue.full():
+                logger.warning("[MemeThief] 后台偷图队列已满，下载前丢弃任务")
+                continue
+            downloaded = None
             try:
-                ref = str(descriptor.get("media_ref") or "")
-                if ref.startswith(("http://", "https://")):
-                    # Best-effort early rejection: don't download a remote file
-                    # just to discover that the processing queue is already full.
-                    if self._queue.full():
-                        logger.warning(
-                            f"[MemeThief] 后台偷图队列已满，下载前丢弃任务 ref={ref[:120]}"
-                        )
-                        continue
-                    source_path, _ = await handler._download_url_to_temp(ref)
-                    source_is_temp = True
-                elif ref and os.path.exists(ref):
-                    source_path = ref
-                if not source_path or not os.path.exists(source_path):
-                    logger.warning(f"后台偷图暂存失败：媒体不存在 ref={ref[:120]}")
-                    continue
-
-                async with self._staging_lock:
-                    if not self._accepting:
-                        return
-                    suffix = self._staging_suffix(source_path)
-                    staged_path = str(
-                        self.staging_dir / f"{uuid.uuid4().hex}{suffix.lower()}"
-                    )
-                    await self._copy_file(source_path, staged_path)
-                    if source_is_temp:
-                        await safe_remove_file(source_path)
-                        source_path = ""
-
-                    job = StealJob(
-                        file_path=staged_path,
-                        extra_meta=dict(descriptor.get("extra_meta") or {}),
-                        to_pending=bool(descriptor.get("to_pending", True)),
-                        source=str(descriptor.get("source") or "automatic"),
-                    )
-                    if self._queue.full():
-                        await safe_remove_file(staged_path)
-                        staged_path = ""
-                        logger.warning(
-                            "[MemeThief] 后台偷图队列已满，丢弃最新任务 "
-                            f"source={job.source} meta={job.extra_meta}"
-                        )
-                        continue
-                    self._queue.put_nowait(job)
-                    logger.info(
-                        f"[MemeThief] 后台偷图已入队 source={job.source}, "
-                        f"queued={self._queue.qsize()}"
-                    )
-            except asyncio.CancelledError:
-                if staged_path:
-                    await safe_remove_file(staged_path)
-                if source_is_temp and source_path:
-                    await safe_remove_file(source_path)
-                raise
+                downloaded, _ = await handler._download_url_to_temp(ref)
+                if downloaded:
+                    await self._stage_local_descriptor(dict(descriptor, media_ref=downloaded))
+                else:
+                    logger.warning("后台偷图下载失败：媒体未下载")
             except Exception as exc:
                 logger.error(f"后台偷图暂存失败: {exc!r}", exc_info=exc)
-                if staged_path:
-                    await safe_remove_file(staged_path)
-                if source_is_temp and source_path:
-                    await safe_remove_file(source_path)
+            finally:
+                if downloaded:
+                    await safe_remove_file(downloaded)
 
     async def _worker_loop(self) -> None:
         while True:

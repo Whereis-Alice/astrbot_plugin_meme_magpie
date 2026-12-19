@@ -7,8 +7,8 @@
 **Lets AstrBot pilfer the stickers people post in chat, then send a mood-appropriate one when replying.**
 
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL%20v3-blue.svg)](LICENSE)
-![Python](https://img.shields.io/badge/Python-3.10%2B-blue)
-![AstrBot](https://img.shields.io/badge/AstrBot-%E2%89%A54.24.1-green)
+![Python](https://img.shields.io/badge/Python-3.12%2B-blue)
+![AstrBot](https://img.shields.io/badge/AstrBot-%E2%89%A54.30.0-green)
 ![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux-lightgrey)
 
 **Language / 语言**: [English](README_EN.md) · [中文](README.md)
@@ -42,6 +42,8 @@ This plugin is a fork of [nagatoquin33/astrbot_plugin_stealer](https://github.co
 | **Vision analysis** | The VLM returns structured data: category, tags, usage scenes, on-image text, emotions, character, source work |
 | **Semantic search** | Text embeddings + on-image text + usage scenes; falls back to BM25 when embeddings are unavailable |
 | **Emotion matching** | Extracts search terms and an emotion prior from the bot's own reply; the reply text is never modified |
+| **Persona filtering** | Match the current persona to a character and share unassigned stickers across personas |
+| **Feishu / Lark** | Send images and collect them by number. Automatic collection is opt-in |
 | **LLM tools** | During conversation the model can search, send and collect stickers itself, filling in work and character as it goes |
 | **QQ Markdown** | Text above the sticker in one native QQ message, compatible with OutputProSplit segmentation |
 | **Cross-plugin integration** | Structured candidates and permission-checked short-lived asset handles for forum and image-hosting plugins |

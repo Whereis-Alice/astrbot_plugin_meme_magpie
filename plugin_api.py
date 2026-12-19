@@ -11,15 +11,11 @@ from pathlib import Path
 from typing import Any
 
 from PIL import Image
-from quart import jsonify, request
-
-try:
-    from quart import send_file
-except ImportError:
-    send_file = None  # type: ignore[assignment]
 
 from astrbot.api import logger
+from astrbot.api.web import file_response, json_response, request
 
+from .core.events.persona_library import persona_bindings, persona_choices
 from .core.maintenance.backup_service import BackupService
 from .core.processing.analysis_throttle import AnalysisThrottle, build_analysis_throttle
 from .core.processing.vlm_call_service import VLMCallService
@@ -39,7 +35,7 @@ PLUGIN_NAME = "astrbot_plugin_meme_magpie"
 
 
 class PluginAPI:
-    """Backend API provider for plugin Pages."""
+    """Backend API provider for plugin views."""
 
     ALLOWED_IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp")
     BATCH_TASK_TTL_SECONDS = 30 * 60
@@ -116,6 +112,7 @@ class PluginAPI:
             ("/categories", "handle_categories", ["GET", "POST"]),
             ("/categories/delete", "handle_delete_category", ["POST"]),
             ("/characters", "handle_characters", ["GET", "POST"]),
+            ("/persona-bindings", "handle_persona_bindings", ["GET", "POST"]),
             ("/characters/delete", "handle_delete_character", ["POST"]),
             ("/images/batch-character", "handle_batch_character", ["POST"]),
             ("/works", "handle_works", ["GET"]),
@@ -720,22 +717,20 @@ class PluginAPI:
 
     async def handle_serve_image(self):
         """直接服务图片文件（用于页面展示）。"""
-        if send_file is None:
-            return jsonify({"success": False, "error": "send_file 不可用"}), 500
-        file_path = request.args.get("path", "")
+        file_path = request.query.get("path", "")
         if not file_path or not os.path.isfile(file_path):
-            return jsonify({"success": False, "error": "文件不存在"}), 404
+            return json_response({"success": False, "error": "文件不存在"}, status_code=404)
         try:
             Path(file_path).resolve().relative_to(self._data_dir.resolve())
         except ValueError:
-            return jsonify({"success": False, "error": "路径非法"}), 403
-        return await send_file(file_path)
+            return json_response({"success": False, "error": "路径非法"}, status_code=403)
+        return file_response(file_path)
 
     async def handle_image_data(self):
         """返回图片的 base64 data URL。"""
-        image_hash = request.args.get("hash", "").strip()
+        image_hash = request.query.get("hash", "").strip()
         if not image_hash:
-            return jsonify({"success": False, "error": "缺少 hash"})
+            return json_response({"success": False, "error": "缺少 hash"})
         file_path = None
         for path_str, meta in self._get_index().items():
             if isinstance(meta, dict) and meta.get("hash") == image_hash:
@@ -755,10 +750,10 @@ class PluginAPI:
         if file_path and os.path.isfile(file_path):
             try:
                 data_url = self._file_base64(file_path)
-                return jsonify({"success": True, "hash": image_hash, "url": data_url})
+                return json_response({"success": True, "hash": image_hash, "url": data_url})
             except Exception as e:
                 logger.warning(f"读取图片失败: {e}")
-        return jsonify({"success": False, "error": "图片未找到"})
+        return json_response({"success": False, "error": "图片未找到"})
 
     async def _get_or_create_thumbnail(
         self, img_hash: str, file_path: str, max_size: int = 300
@@ -795,15 +790,15 @@ class PluginAPI:
 
     async def handle_thumbnail(self):
         """返回缩略图的 base64 data URL，用于列表展示。"""
-        img_hash = request.args.get("hash", "").strip()
-        max_size = request.args.get("size", 300, type=int)
+        img_hash = request.query.get("hash", "").strip()
+        max_size = request.query.get("size", 300, type=int)
         try:
             max_size = max(32, min(int(max_size or 300), 400))
         except (TypeError, ValueError):
             max_size = 300
 
         if not img_hash:
-            return jsonify({"success": False, "error": "缺少 hash"}), 400
+            return json_response({"success": False, "error": "缺少 hash"}, status_code=400)
 
         file_path = None
         for p, m in self._get_index().items():
@@ -823,31 +818,31 @@ class PluginAPI:
                     file_path = pending_row.get("path")
 
         if not file_path or not os.path.isfile(file_path):
-            return jsonify({"success": False, "error": "图片未找到"}), 404
+            return json_response({"success": False, "error": "图片未找到"}, status_code=404)
 
         try:
             thumb_path = await self._get_or_create_thumbnail(
                 img_hash, file_path, max_size
             )
             data_url = self._file_base64(thumb_path)
-            return jsonify({"success": True, "hash": img_hash, "url": data_url})
+            return json_response({"success": True, "hash": img_hash, "url": data_url})
         except Exception as e:
             logger.warning(f"生成缩略图失败: {e}")
-            return jsonify({"success": False, "error": "缩略图生成失败"}), 500
+            return json_response({"success": False, "error": "缩略图生成失败"}, status_code=500)
 
     # ── List / Stats / Health ─────────────────────────────────
 
     async def handle_list_images(self):
         """返回分页图片列表和分类统计。"""
         try:
-            page = request.args.get("page", 1, type=int)
-            page_size = request.args.get("size", 50, type=int)
-            cat_filter = request.args.get("category", None)
-            search = str(request.args.get("q", "")).lower()
-            sort_order = request.args.get("sort", "newest")
-            favorite_only = request.args.get("favorite_only", "false").lower() == "true"
-            character_filter = str(request.args.get("character", "") or "")
-            work_filter = str(request.args.get("work", "") or "")
+            page = request.query.get("page", 1, type=int)
+            page_size = request.query.get("size", 50, type=int)
+            cat_filter = request.query.get("category", None)
+            search = str(request.query.get("q", "")).lower()
+            sort_order = request.query.get("sort", "newest")
+            favorite_only = request.query.get("favorite_only", "false").lower() == "true"
+            character_filter = str(request.query.get("character", "") or "")
+            work_filter = str(request.query.get("work", "") or "")
 
             db = self._db
             get_paginated = getattr(db, "get_emojis_paginated", None) if db else None
@@ -869,7 +864,7 @@ class PluginAPI:
                 ]
                 cats = self._build_categories_list(cat_counts)
                 char_counts = db.get_character_counts() if hasattr(db, "get_character_counts") else {}
-                return jsonify(
+                return json_response(
                     {
                         "success": True,
                         "total": total,
@@ -929,7 +924,7 @@ class PluginAPI:
                     key = str(meta.get("character", "") or "")
                     char_counts[key] = char_counts.get(key, 0) + 1
 
-            return jsonify(
+            return json_response(
                 {
                     "success": True,
                     "total": total,
@@ -944,7 +939,7 @@ class PluginAPI:
             )
         except Exception as e:
             logger.error(f"Error listing images: {e}", exc_info=True)
-            return jsonify({"success": False, "error": str(e)})
+            return json_response({"success": False, "error": str(e)})
 
     async def handle_image_hashes(self):
         """GET /images/hashes —— 只返回当前筛选条件下的全部 hash（跨页全选用）。
@@ -953,11 +948,11 @@ class PluginAPI:
         不走分页，只回 hash 列表，供前端做快照式全选。
         """
         try:
-            cat_filter = request.args.get("category", None)
-            search = str(request.args.get("q", "")).lower()
-            favorite_only = request.args.get("favorite_only", "false").lower() == "true"
-            character_filter = str(request.args.get("character", "") or "")
-            work_filter = str(request.args.get("work", "") or "")
+            cat_filter = request.query.get("category", None)
+            search = str(request.query.get("q", "")).lower()
+            favorite_only = request.query.get("favorite_only", "false").lower() == "true"
+            character_filter = str(request.query.get("character", "") or "")
+            work_filter = str(request.query.get("work", "") or "")
 
             db = self._db
             get_hashes = getattr(db, "get_emoji_hashes", None) if db else None
@@ -970,7 +965,7 @@ class PluginAPI:
                     work=work_filter or None,
                     include_secondary=True,
                 )
-                return jsonify({"success": True, "hashes": hashes, "total": len(hashes)})
+                return json_response({"success": True, "hashes": hashes, "total": len(hashes)})
 
             # 无 DB 时回退到索引扫描，过滤规则与 handle_list_images 保持一致
             hashes: list[str] = []
@@ -1001,10 +996,10 @@ class PluginAPI:
                 if work_filter and work_filter != "__none__" and item_work != work_filter:
                     continue
                 hashes.append(str(item["hash"]))
-            return jsonify({"success": True, "hashes": hashes, "total": len(hashes)})
+            return json_response({"success": True, "hashes": hashes, "total": len(hashes)})
         except Exception as e:
             logger.error(f"列出图片 hash 失败: {e}", exc_info=True)
-            return jsonify({"success": False, "error": str(e)})
+            return json_response({"success": False, "error": str(e)})
 
     async def handle_get_stats(self):
         try:
@@ -1022,7 +1017,7 @@ class PluginAPI:
             no_desc = sum(
                 1 for m in index.values() if isinstance(m, dict) and self._missing_description(m)
             )
-            return jsonify(
+            return json_response(
                 {
                     "success": True,
                     "stats": {
@@ -1035,10 +1030,10 @@ class PluginAPI:
             )
         except Exception as e:
             logger.error(f"Error getting stats: {e}")
-            return jsonify({"success": False, "error": str(e)})
+            return json_response({"success": False, "error": str(e)})
 
     async def handle_health_check(self):
-        return jsonify({"success": True, "status": "ok", "service": "emoji-manager-webui"})
+        return json_response({"success": True, "status": "ok", "service": "emoji-manager-webui"})
 
     def _normalize_theme(self, raw: Any) -> str:
         value = str(raw or "").strip()
@@ -1134,34 +1129,34 @@ class PluginAPI:
         """WebUI 主题 / 视图 / 每页条数偏好：KV 持久化，配置变更会淘汰旧主题覆盖。"""
         if request.method == "GET":
             prefs = await self._load_dashboard_prefs()
-            return jsonify(
+            return json_response(
                 {"success": True, **prefs, "batch_defaults": self._batch_throttle_defaults()}
             )
 
         payload = {}
         try:
-            payload = await request.get_json() or {}
+            payload = await request.json() or {}
         except Exception:
             payload = {}
         if not isinstance(payload, dict):
             payload = {}
         current = await self._update_dashboard_prefs(payload)
-        return jsonify({"success": True, **current})
+        return json_response({"success": True, **current})
 
     async def handle_vision_providers(self):
         """Manage the same ordered vision chain exposed in AstrBot plugin settings."""
         config = self.plugin.plugin_config
         if request.method == "POST":
             try:
-                payload = await request.get_json()
+                payload = await request.json()
             except Exception:
-                return jsonify({"success": False, "error": "请求必须是 JSON 对象"}), 400
+                return json_response({"success": False, "error": "请求必须是 JSON 对象"}, status_code=400)
             if not isinstance(payload, dict):
-                return jsonify({"success": False, "error": "请求必须是 JSON 对象"}), 400
+                return json_response({"success": False, "error": "请求必须是 JSON 对象"}, status_code=400)
             primary = payload.get("vision_provider_id", "")
             fallbacks = payload.get("vision_provider_ids", [])
             if not isinstance(primary, str) or not isinstance(fallbacks, list) or not all(isinstance(item, str) for item in fallbacks):
-                return jsonify({"success": False, "error": "视觉模型必须是字符串，回退模型必须是字符串列表"}), 400
+                return json_response({"success": False, "error": "视觉模型必须是字符串，回退模型必须是字符串列表"}, status_code=400)
             chain = list(dict.fromkeys(item.strip() for item in [primary, *fallbacks] if item.strip()))
             updates = {"vision_provider_id": chain[0] if chain else "", "vision_provider_ids": chain[1:]}
             previous = {
@@ -1186,9 +1181,9 @@ class PluginAPI:
                     raise RuntimeError("视觉模型配置未保存")
             except Exception as exc:
                 logger.error(f"保存视觉模型配置失败: {exc}")
-                return jsonify({"success": False, "error": "保存视觉模型配置失败，请查看日志"}), 500
+                return json_response({"success": False, "error": "保存视觉模型配置失败，请查看日志"}, status_code=500)
         service = VLMCallService(self.plugin)
-        return jsonify({
+        return json_response({
             "success": True,
             "providers": service._available_vision_providers(),
             "vision_provider_id": getattr(config, "vision_provider_id", ""),
@@ -1200,7 +1195,7 @@ class PluginAPI:
 
     async def _source_json(self) -> dict[str, Any]:
         try:
-            payload = await request.get_json() or {}
+            payload = await request.json() or {}
         except Exception:
             payload = {}
         if not isinstance(payload, dict):
@@ -1270,33 +1265,11 @@ class PluginAPI:
     @staticmethod
     def _source_error_response(exc: Exception):
         status = 403 if isinstance(exc, ExternalSourceSecurityError) else 400
-        return jsonify({"success": False, "error": str(exc)}), status
+        return json_response({"success": False, "error": str(exc)}, status_code=status)
 
     @staticmethod
     def _service_unavailable():
-        return jsonify({"success": False, "error": "source service unavailable"}), 503
-
-    @staticmethod
-    def _save_source_upload_limited(upload: Any, target: Path, max_bytes: int) -> int:
-        """边写边计字节数，避免先落盘再检查体积（磁盘可能已经被写爆）。"""
-
-        stream = getattr(upload, "stream", upload)
-        read = getattr(stream, "read", None)
-        if not callable(read):
-            raise ExternalSourceError("archive upload stream is unavailable")
-        total = 0
-        with target.open("xb") as output:
-            while True:
-                chunk = read(64 * 1024)
-                if not chunk:
-                    break
-                if not isinstance(chunk, bytes):
-                    raise ExternalSourceError("archive upload returned invalid data")
-                total += len(chunk)
-                if total > max_bytes:
-                    raise ExternalSourceSecurityError("pack archive exceeds the byte limit")
-                output.write(chunk)
-        return total
+        return json_response({"success": False, "error": "source service unavailable"}, status_code=503)
 
     async def handle_sources(self):
         """GET 列出已登记/自动发现的源；POST 登记一个描述符。"""
@@ -1305,7 +1278,7 @@ class PluginAPI:
             return self._service_unavailable()
         try:
             if request.method == "GET":
-                return jsonify(
+                return json_response(
                     {
                         "success": True,
                         "sources": service.list_sources(),
@@ -1316,7 +1289,7 @@ class PluginAPI:
                 )
             payload = await self._resolve_source_payload(await self._source_json())
             source = await service.register(payload)
-            return jsonify({"success": True, "source": source})
+            return json_response({"success": True, "source": source})
         except (ExternalSourceError, OSError, ValueError) as exc:
             return self._source_error_response(exc)
 
@@ -1328,7 +1301,7 @@ class PluginAPI:
         try:
             payload = await self._resolve_source_payload(await self._source_json())
             inspection = await service.inspect_dict(payload)
-            return jsonify({"success": True, "inspection": inspection})
+            return json_response({"success": True, "inspection": inspection})
         except (ExternalSourceError, OSError, ValueError) as exc:
             return self._source_error_response(exc)
 
@@ -1340,7 +1313,7 @@ class PluginAPI:
         try:
             payload = await self._resolve_source_payload(await self._source_json())
             job = service.start_import(payload)
-            return jsonify({"success": True, "accepted": True, "job": job}), 202
+            return json_response({"success": True, "accepted": True, "job": job}, status_code=202)
         except (ExternalSourceError, OSError, ValueError) as exc:
             return self._source_error_response(exc)
 
@@ -1352,7 +1325,7 @@ class PluginAPI:
         try:
             payload = await self._resolve_source_payload(await self._source_json())
             job = service.start_import(payload)
-            return jsonify({"success": True, "accepted": True, "job": job}), 202
+            return json_response({"success": True, "accepted": True, "job": job}, status_code=202)
         except (ExternalSourceError, OSError, ValueError) as exc:
             return self._source_error_response(exc)
 
@@ -1361,13 +1334,13 @@ class PluginAPI:
         service = self._sources
         if service is None:
             return self._service_unavailable()
-        job_id = str(request.args.get("job_id", "") or "").strip()
+        job_id = str(request.query.get("job_id", "") or "").strip()
         if not job_id:
-            return jsonify({"success": True, "job": service.active_job()})
+            return json_response({"success": True, "job": service.active_job()})
         job = service.get_job(job_id)
         if not job:
-            return jsonify({"success": False, "error": "source job not found"}), 404
-        return jsonify({"success": True, "job": job})
+            return json_response({"success": False, "error": "source job not found"}, status_code=404)
+        return json_response({"success": True, "job": job})
 
     async def handle_source_job_cancel(self):
         service = self._sources
@@ -1376,7 +1349,7 @@ class PluginAPI:
         try:
             payload = await self._source_json()
             cancelled = await service.cancel_job(str(payload.get("job_id") or ""))
-            return jsonify({"success": cancelled, "cancelled": cancelled})
+            return json_response({"success": cancelled, "cancelled": cancelled})
         except ExternalSourceError as exc:
             return self._source_error_response(exc)
 
@@ -1397,7 +1370,7 @@ class PluginAPI:
                 ok = service.resume_job(job_id)
             else:
                 raise ExternalSourceError("action must be pause or resume")
-            return jsonify({"success": ok, "job": service.get_job(job_id)})
+            return json_response({"success": ok, "job": service.get_job(job_id)})
         except ExternalSourceError as exc:
             return self._source_error_response(exc)
 
@@ -1412,7 +1385,7 @@ class PluginAPI:
             if not source_id:
                 raise ExternalSourceError("source_id is required")
             deleted = await service.delete_source(source_id)
-            return jsonify({"success": deleted, "deleted": deleted, "images_preserved": True})
+            return json_response({"success": deleted, "deleted": deleted, "images_preserved": True})
         except ExternalSourceError as exc:
             return self._source_error_response(exc)
 
@@ -1433,7 +1406,7 @@ class PluginAPI:
                 payload,
                 max_bytes=int(getattr(self._cfg, "external_source_max_archive_bytes", 1024**3)),
             )
-            return jsonify({"success": True, **result})
+            return json_response({"success": True, **result})
         except (ExternalSourceError, OSError, ValueError) as exc:
             return self._source_error_response(exc)
 
@@ -1447,7 +1420,7 @@ class PluginAPI:
                 await service.cleanup_staged_uploads()
             except Exception as cleanup_error:
                 logger.debug(f"[Source] 上传前清理暂存归档失败: {cleanup_error}")
-            files = await request.files
+            files = await request.files()
             upload = files.get("file") if files is not None else None
             if upload is None:
                 raise ExternalSourceError("archive file is required")
@@ -1461,16 +1434,17 @@ class PluginAPI:
             await asyncio.to_thread(upload_dir.mkdir, parents=True, exist_ok=True)
             target = upload_dir / f"{uuid.uuid4().hex}_{filename}"
             try:
-                await asyncio.to_thread(
-                    self._save_source_upload_limited, upload, target, max_bytes
-                )
+                try:
+                    await upload.save(target, max_bytes=max_bytes)
+                except ValueError as exc:
+                    raise ExternalSourceSecurityError("pack archive exceeds the byte limit") from exc
                 inspection = await service.inspect_dict(
                     {"source_type": "meme_pack", "path": str(target)}
                 )
             except Exception:
                 await safe_remove_file(str(target))
                 raise
-            return jsonify({"success": True, "path": str(target), "inspection": inspection})
+            return json_response({"success": True, "path": str(target), "inspection": inspection})
         except (ExternalSourceError, OSError, ValueError) as exc:
             return self._source_error_response(exc)
 
@@ -1515,7 +1489,7 @@ class PluginAPI:
         try:
             db = self._db
             if not db or not hasattr(db, "get_pending_paginated"):
-                return jsonify(
+                return json_response(
                     {
                         "success": True,
                         "images": [],
@@ -1525,10 +1499,10 @@ class PluginAPI:
                     }
                 )
 
-            page = request.args.get("page", 1, type=int)
-            page_size = request.args.get("size", 50, type=int)
-            category = request.args.get("category", None)
-            search = str(request.args.get("q", "")).strip().lower()
+            page = request.query.get("page", 1, type=int)
+            page_size = request.query.get("size", 50, type=int)
+            category = request.query.get("category", None)
+            search = str(request.query.get("q", "")).strip().lower()
 
             raw, total, cat_counts = db.get_pending_paginated(
                 page=max(1, page),
@@ -1537,7 +1511,7 @@ class PluginAPI:
                 search_query=search if search else None,
             )
             images = [item for item in (self._build_pending_item(r) for r in raw) if item]
-            return jsonify(
+            return json_response(
                 {
                     "success": True,
                     "images": images,
@@ -1551,7 +1525,7 @@ class PluginAPI:
             )
         except Exception as e:
             logger.error(f"列出待审核失败: {e}", exc_info=True)
-            return jsonify({"success": False, "error": str(e)})
+            return json_response({"success": False, "error": str(e)})
 
     async def handle_pending_ids(self):
         """GET /pending/ids —— 只返回当前筛选下的全部待审核 id（跨页全选用）。"""
@@ -1559,18 +1533,18 @@ class PluginAPI:
             db = self._db
             get_ids = getattr(db, "get_pending_ids", None) if db else None
             if not db or not callable(get_ids):
-                return jsonify({"success": True, "ids": [], "total": 0})
+                return json_response({"success": True, "ids": [], "total": 0})
 
-            category = request.args.get("category", None)
-            search = str(request.args.get("q", "")).strip().lower()
+            category = request.query.get("category", None)
+            search = str(request.query.get("q", "")).strip().lower()
             ids = get_ids(
                 category=category if category else None,
                 search_query=search if search else None,
             )
-            return jsonify({"success": True, "ids": ids, "total": len(ids)})
+            return json_response({"success": True, "ids": ids, "total": len(ids)})
         except Exception as e:
             logger.error(f"列出待审核 id 失败: {e}", exc_info=True)
-            return jsonify({"success": False, "error": str(e)})
+            return json_response({"success": False, "error": str(e)})
 
     async def handle_pending_stats(self):
         """GET /pending/stats —— 供审核区顶部进度条。"""
@@ -1578,7 +1552,7 @@ class PluginAPI:
             db = self._db
             pending = db.count_pending() if db and hasattr(db, "count_pending") else 0
             capacity = int(getattr(self._cfg, "steal_pool_capacity", 200))
-            return jsonify(
+            return json_response(
                 {
                     "success": True,
                     "stats": {
@@ -1590,7 +1564,7 @@ class PluginAPI:
             )
         except Exception as e:
             logger.error(f"待审核统计失败: {e}", exc_info=True)
-            return jsonify({"success": False, "error": str(e)})
+            return json_response({"success": False, "error": str(e)})
 
     async def _resolve_pending_ids(self, data: dict[str, Any]) -> list[int]:
         """支持 {id} 或 {ids:[...]} 两种入参，返回去重后的 int id 列表。"""
@@ -1702,14 +1676,14 @@ class PluginAPI:
     async def handle_pending_approve(self):
         """POST /pending/approve —— 批量通过 {id} 或 {ids:[]}。"""
         try:
-            data = await request.get_json() or {}
+            data = await request.json() or {}
             ids = await self._resolve_pending_ids(data)
             if not ids:
-                return jsonify({"success": False, "error": "缺少 id/ids"})
+                return json_response({"success": False, "error": "缺少 id/ids"})
 
             db = self._db
             if not db:
-                return jsonify({"success": False, "error": "db 不可用"})
+                return json_response({"success": False, "error": "db 不可用"})
 
             approved = 0
             errors: list[str] = []
@@ -1728,7 +1702,7 @@ class PluginAPI:
             except Exception as e:
                 logger.warning(f"审核后刷新缓存失败: {e}")
 
-            return jsonify(
+            return json_response(
                 {
                     "success": approved > 0,
                     "approved": approved,
@@ -1737,20 +1711,20 @@ class PluginAPI:
             )
         except Exception as e:
             logger.error(f"审核通过失败: {e}", exc_info=True)
-            return jsonify({"success": False, "error": str(e)})
+            return json_response({"success": False, "error": str(e)})
 
     async def handle_pending_reject(self):
         """POST /pending/reject —— 批量拒绝 {id} 或 {ids:[...], blacklist?:bool}。"""
         try:
-            data = await request.get_json() or {}
+            data = await request.json() or {}
             ids = await self._resolve_pending_ids(data)
             if not ids:
-                return jsonify({"success": False, "error": "缺少 id/ids"})
+                return json_response({"success": False, "error": "缺少 id/ids"})
             blacklist = bool(data.get("blacklist", False))
 
             db = self._db
             if not db:
-                return jsonify({"success": False, "error": "db 不可用"})
+                return json_response({"success": False, "error": "db 不可用"})
 
             removed_rows = db.delete_pending_batch(ids)
             deleted = 0
@@ -1769,27 +1743,27 @@ class PluginAPI:
                         blacklisted += 1
                     else:
                         logger.warning(f"拉黑失败 {h}")
-            return jsonify(
+            return json_response(
                 {"success": True, "deleted": deleted, "blacklisted": blacklisted}
             )
         except Exception as e:
             logger.error(f"审核拒绝失败: {e}", exc_info=True)
-            return jsonify({"success": False, "error": str(e)})
+            return json_response({"success": False, "error": str(e)})
 
     async def handle_pending_update(self):
         """POST /pending/update —— 修改一条 pending 的元数据（分类/描述/标签/场景/作用域）。"""
         try:
-            data = await request.get_json() or {}
+            data = await request.json() or {}
             try:
                 pending_id = int(data.get("id") or 0)
             except (TypeError, ValueError):
                 pending_id = 0
             if pending_id <= 0:
-                return jsonify({"success": False, "error": "缺少 id"})
+                return json_response({"success": False, "error": "缺少 id"})
 
             db = self._db
             if not db or not hasattr(db, "update_pending"):
-                return jsonify({"success": False, "error": "db 不可用"})
+                return json_response({"success": False, "error": "db 不可用"})
 
             # 字段白名单 + 类型归一化（与 update_pending 内部白名单一致）
             fields: dict[str, Any] = {}
@@ -1798,7 +1772,7 @@ class PluginAPI:
                 if category and category in (self._cfg.categories or []):
                     fields["category"] = category
                 elif category:
-                    return jsonify(
+                    return json_response(
                         {"success": False, "error": f"分类无效: {category!r}"}
                     )
             if "desc" in data:
@@ -1832,7 +1806,7 @@ class PluginAPI:
             if "character" in data:
                 character = self._normalize_character_key(str(data.get("character") or ""))
                 if character and character not in set(self._cfg.get_characters()):
-                    return jsonify({"success": False, "error": f"角色无效: {character}"})
+                    return json_response({"success": False, "error": f"角色无效: {character}"})
                 fields["character"] = character
             if "work" in data:
                 fields["work"] = self._normalize_work(data.get("work"))
@@ -1842,7 +1816,7 @@ class PluginAPI:
                 fields["emotions"] = normalize_label_list(data["emotions"], csv_only=True)
 
             if not fields:
-                return jsonify({"success": False, "error": "没有可更新字段"})
+                return json_response({"success": False, "error": "没有可更新字段"})
 
             async with self._category_move_lock:
                 labels = fields.get("emotions", [])
@@ -1851,46 +1825,46 @@ class PluginAPI:
                 self._validate_emotion_labels(labels)
                 updated = await db.update_pending(pending_id, fields)
             if not updated:
-                return jsonify(
+                return json_response(
                     {"success": False, "error": "pending 不存在"}
                 )
 
-            return jsonify({"success": True, "item": self._build_pending_item(updated)})
+            return json_response({"success": True, "item": self._build_pending_item(updated)})
         except Exception as e:
             logger.error(f"待审核更新失败: {e}", exc_info=True)
-            return jsonify({"success": False, "error": str(e)})
+            return json_response({"success": False, "error": str(e)})
 
     # ── Upload / Update / Delete ──────────────────────────────
 
     async def handle_upload_image(self):
         try:
-            files = await request.files
-            form = await request.form
+            files = await request.files()
+            form = await request.form()
             file_content = None
             filename = "upload.png"
             metadata_source: dict[str, Any] = {}
 
             if "file" in files:
                 f = files["file"]
-                file_content = f.read()
+                file_content = await f.read()
                 filename = f.filename or "upload.png"
-                metadata_source = dict(form)
+                metadata_source = dict(form.items())
             else:
-                data = await request.get_json() or {}
+                data = await request.json() or {}
                 b64 = data.get("base64", "")
                 if not b64:
-                    return jsonify({"success": False, "error": "没有上传文件"})
+                    return json_response({"success": False, "error": "没有上传文件"})
                 file_content = self._decode_base64_payload(b64)
                 if file_content is None:
-                    return jsonify({"success": False, "error": "图片数据无效"})
+                    return json_response({"success": False, "error": "图片数据无效"})
                 filename = data.get("filename", "upload.png")
                 metadata_source = data
 
             ext = Path(filename).suffix.lower()
             if not self._is_allowed_ext(ext):
-                return jsonify({"success": False, "error": f"不支持的文件类型: {ext}"})
+                return json_response({"success": False, "error": f"不支持的文件类型: {ext}"})
             if not file_content:
-                return jsonify({"success": False, "error": "文件内容为空"})
+                return json_response({"success": False, "error": "文件内容为空"})
 
             metadata = self._parse_upload_metadata(metadata_source)
             image = await self._persist_image(
@@ -1909,18 +1883,18 @@ class PluginAPI:
             )
             if not self._db:
                 logger.warning("[PluginAPI] DB 不可用，无法上传图片")
-                return jsonify({"success": False, "error": "db_service unavailable"}), 503
-            return jsonify({"success": True, "image": image, "hash": image["hash"]})
+                return json_response({"success": False, "error": "db_service unavailable"}, status_code=503)
+            return json_response({"success": True, "image": image, "hash": image["hash"]})
         except Exception as e:
             logger.error(f"上传图片失败: {e}", exc_info=True)
-            return jsonify({"success": False, "error": str(e)})
+            return json_response({"success": False, "error": str(e)})
 
     async def handle_update_image(self):
         try:
-            data = await request.get_json() or {}
+            data = await request.json() or {}
             img_hash = data.get("hash")
             if not img_hash:
-                return jsonify({"success": False, "error": "缺少 hash"})
+                return json_response({"success": False, "error": "缺少 hash"})
 
             new_cat = str(data.get("category") or "").strip()
             new_tags = data.get("tags")
@@ -1934,7 +1908,7 @@ class PluginAPI:
             new_favorite = data.get("is_favorite")
             found = self._find_index_entry_by_hash(str(img_hash))
             if not found:
-                return jsonify({"success": False, "error": "Image not found"})
+                return json_response({"success": False, "error": "Image not found"})
             target, meta = found
 
             updates: dict[str, Any] = {}
@@ -1954,7 +1928,7 @@ class PluginAPI:
                 updates["work"] = self._normalize_work(new_work)
             if new_scope:
                 if new_scope == "local" and not str(meta.get("origin_target", "")).strip():
-                    return jsonify({"success": False, "error": "Origin target missing"})
+                    return json_response({"success": False, "error": "Origin target missing"})
                 updates["scope_mode"] = new_scope
             if new_favorite is not None:
                 updates["is_favorite"] = 1 if new_favorite else 0
@@ -1966,19 +1940,19 @@ class PluginAPI:
                     self._validate_emotion_labels([new_cat, *updates.get("emotions", [])])
                     found = self._find_index_entry_by_hash(str(img_hash))
                     if not found:
-                        return jsonify({"success": False, "error": "Image not found"})
+                        return json_response({"success": False, "error": "Image not found"})
                     target, meta = found
                     if new_cat and new_cat != meta.get("category"):
                         if (
                             new_scope == "local"
                             and not str(meta.get("origin_target", "")).strip()
                         ):
-                            return jsonify(
+                            return json_response(
                                 {"success": False, "error": "Origin target missing"}
                             )
                         old_path = Path(target)
                         if not old_path.exists():
-                            return jsonify({"success": False, "error": "Source file not found"})
+                            return json_response({"success": False, "error": "Source file not found"})
                         target_dir = self._cfg.ensure_category_dir(new_cat)
                         new_path = self._unique_path(target_dir, old_path.name)
                         await asyncio.to_thread(shutil.move, str(old_path), str(new_path))
@@ -1999,7 +1973,7 @@ class PluginAPI:
                                         f"{new_path} -> {old_path}, {rollback_error}"
                                     )
                         if not moved:
-                            return jsonify({"success": False, "error": "Update index failed"})
+                            return json_response({"success": False, "error": "Update index failed"})
                         await self._refresh_embedding_for_path(
                             str(new_path), old_path=target
                         )
@@ -2008,11 +1982,11 @@ class PluginAPI:
                             new_scope == "local"
                             and not str(meta.get("origin_target", "")).strip()
                         ):
-                            return jsonify(
+                            return json_response(
                                 {"success": False, "error": "Origin target missing"}
                             )
                         if not await self._update_index_path(target, updates):
-                            return jsonify(
+                            return json_response(
                                 {"success": False, "error": "Update index failed"}
                             )
                         if updates.keys() & {*self.REANALYZE_FIELDS, "character", "work"}:
@@ -2021,20 +1995,20 @@ class PluginAPI:
                 async with self._category_move_lock:
                     self._validate_emotion_labels(updates.get("emotions", []))
                     if not await self._update_index_path(target, updates):
-                        return jsonify({"success": False, "error": "Update index failed"})
+                        return json_response({"success": False, "error": "Update index failed"})
                 if updates.keys() & {*self.REANALYZE_FIELDS, "character", "work"}:
                     await self._refresh_embedding_for_path(target)
-            return jsonify({"success": True})
+            return json_response({"success": True})
         except Exception as e:
             logger.error(f"更新图片失败: {e}", exc_info=True)
-            return jsonify({"success": False, "error": str(e)})
+            return json_response({"success": False, "error": str(e)})
 
     async def handle_delete_image(self):
         try:
-            data = await request.get_json() or {}
+            data = await request.json() or {}
             img_hash = (data.get("hash", "") or "").strip()
             if not img_hash:
-                return jsonify({"success": False, "error": "缺少 hash"})
+                return json_response({"success": False, "error": "缺少 hash"})
             blacklist = data.get("blacklist", False)
 
             index = self._build_full_index_snapshot()
@@ -2045,7 +2019,7 @@ class PluginAPI:
 
             if removed:
                 if blacklist and not await self._add_blacklist_hash(img_hash):
-                    return jsonify({"success": False, "error": "write blacklist failed"})
+                    return json_response({"success": False, "error": "write blacklist failed"})
                 deleted_paths: list[str] = []
                 for target in removed:
                     try:
@@ -2054,15 +2028,15 @@ class PluginAPI:
                     except Exception as e:
                         logger.warning(f"删除文件失败: {e}")
                 if not deleted_paths:
-                    return jsonify({"success": False, "error": "delete file failed"})
+                    return json_response({"success": False, "error": "delete file failed"})
                 await self._delete_index_paths(deleted_paths)
                 if hasattr(self.plugin, "image_processor_service"):
                     self.plugin.image_processor_service.invalidate_cache(img_hash)
-                return jsonify({"success": True, "count": len(deleted_paths)})
-            return jsonify({"success": False, "error": "图片未找到"})
+                return json_response({"success": True, "count": len(deleted_paths)})
+            return json_response({"success": False, "error": "图片未找到"})
         except Exception as e:
             logger.error(f"删除图片失败: {e}", exc_info=True)
-            return jsonify({"success": False, "error": str(e)})
+            return json_response({"success": False, "error": str(e)})
 
     # ── Batch operations ──────────────────────────────────────
 
@@ -2074,9 +2048,9 @@ class PluginAPI:
         不被"清空表情库"连带清掉。
         """
         try:
-            data = await request.get_json() or {}
+            data = await request.json() or {}
             if data.get("confirm") is not True:
-                return jsonify({"success": False, "error": "缺少确认标记"})
+                return json_response({"success": False, "error": "缺少确认标记"})
 
             index = self._build_full_index_snapshot()
             removed_paths: list[str] = []
@@ -2141,7 +2115,7 @@ class PluginAPI:
             except Exception as e:
                 logger.debug(f"清空向量库失败（不阻塞清空结果）: {e}")
 
-            return jsonify(
+            return json_response(
                 {
                     "success": True,
                     "deleted": deleted,
@@ -2152,7 +2126,7 @@ class PluginAPI:
             )
         except Exception as e:
             logger.error(f"清空表情库失败: {e}", exc_info=True)
-            return jsonify({"success": False, "error": str(e)})
+            return json_response({"success": False, "error": str(e)})
 
     # ── Backup export（图库备份导出）──────────────────────────
 
@@ -2198,8 +2172,8 @@ class PluginAPI:
         try:
             db = self._db
             if db is None:
-                return jsonify({"success": False, "error": "db 不可用"})
-            data = await request.get_json() or {}
+                return json_response({"success": False, "error": "db 不可用"})
+            data = await request.json() or {}
             scope = str(data.get("scope") or "all").strip().lower()
             if scope not in {"all", "filtered"}:
                 scope = "all"
@@ -2220,7 +2194,7 @@ class PluginAPI:
             if scope == "filtered":
                 getter = getattr(db, "get_emoji_hashes", None)
                 if not callable(getter):
-                    return jsonify({"success": False, "error": "db 不支持按筛选导出"})
+                    return json_response({"success": False, "error": "db 不支持按筛选导出"})
                 hashes = set(
                     getter(
                         category=category or None,
@@ -2232,7 +2206,7 @@ class PluginAPI:
                     )
                 )
                 if not hashes:
-                    return jsonify({"success": False, "error": "当前筛选没有可导出的图片"})
+                    return json_response({"success": False, "error": "当前筛选没有可导出的图片"})
 
             self._prune_export_tasks()
             task_id = uuid.uuid4().hex
@@ -2279,10 +2253,10 @@ class PluginAPI:
             handle.add_done_callback(
                 lambda _task, value=task_id: self._export_task_handles.pop(value, None)
             )
-            return jsonify({"success": True, "task": self._export_task_public(task)})
+            return json_response({"success": True, "task": self._export_task_public(task)})
         except Exception as e:
             logger.error(f"备份导出启动失败: {e}", exc_info=True)
-            return jsonify({"success": False, "error": str(e)})
+            return json_response({"success": False, "error": str(e)})
 
     async def _run_export_task(
         self,
@@ -2355,21 +2329,19 @@ class PluginAPI:
         """GET /images/export/status —— 导出任务进度。"""
         try:
             self._prune_export_tasks()
-            task_id = str(request.args.get("task_id", "") or "").strip()
+            task_id = str(request.query.get("task_id", "") or "").strip()
             task = self.export_tasks.get(task_id)
             if task is None:
-                return jsonify({"success": False, "error": "任务不存在或已过期"})
-            return jsonify({"success": True, "task": self._export_task_public(task)})
+                return json_response({"success": False, "error": "任务不存在或已过期"})
+            return json_response({"success": True, "task": self._export_task_public(task)})
         except Exception as e:
             logger.error(f"备份导出状态查询失败: {e}", exc_info=True)
-            return jsonify({"success": False, "error": str(e)})
+            return json_response({"success": False, "error": str(e)})
 
     async def handle_export_download(self):
         """GET /images/export/download —— 下载完成后备份包。"""
-        if send_file is None:
-            return jsonify({"success": False, "error": "send_file 不可用"}), 500
         try:
-            task_id = str(request.args.get("task_id", "") or "").strip()
+            task_id = str(request.query.get("task_id", "") or "").strip()
             task = self.export_tasks.get(task_id)
             path = self._data_dir / "exports" / f"{task_id}.zip"
             if (
@@ -2378,22 +2350,22 @@ class PluginAPI:
                 or task.get("status") != "completed"
                 or not path.is_file()
             ):
-                return jsonify({"success": False, "error": "备份文件不存在或已过期"}), 404
-            return await send_file(
-                str(path),
-                as_attachment=True,
-                attachment_filename=str(task.get("file_name") or f"{task_id}.zip"),
+                return json_response({"success": False, "error": "备份文件不存在或已过期"}, status_code=404)
+            return file_response(
+                path,
+                content_type="application/zip",
+                filename=str(task.get("file_name") or f"{task_id}.zip"),
             )
         except Exception as e:
             logger.error(f"备份下载失败: {e}", exc_info=True)
-            return jsonify({"success": False, "error": str(e)})
+            return json_response({"success": False, "error": str(e)})
 
     async def handle_batch_delete(self):
         try:
-            data = await request.get_json() or {}
+            data = await request.json() or {}
             hashes = set(data.get("hashes", []))
             if not hashes:
-                return jsonify({"success": True, "count": 0})
+                return json_response({"success": True, "count": 0})
             index = self._build_full_index_snapshot()
             removed_paths = [
                 p for p, m in index.items() if isinstance(m, dict) and m.get("hash") in hashes
@@ -2407,18 +2379,18 @@ class PluginAPI:
                     logger.warning(f"删除文件失败 {p}: {e}")
             if deleted_paths:
                 await self._delete_index_paths(deleted_paths)
-            return jsonify({"success": True, "count": len(deleted_paths)})
+            return json_response({"success": True, "count": len(deleted_paths)})
         except Exception as e:
             logger.error(f"批量删除失败: {e}", exc_info=True)
-            return jsonify({"success": False, "error": str(e)})
+            return json_response({"success": False, "error": str(e)})
 
     async def handle_batch_move(self):
         try:
-            data = await request.get_json() or {}
+            data = await request.json() or {}
             hashes = set(data.get("hashes", []))
             target_cat = data.get("category")
             if not hashes or not target_cat:
-                return jsonify({"success": False, "error": "缺少参数"})
+                return json_response({"success": False, "error": "缺少参数"})
             moved_count = 0
 
             target_dir = self._cfg.ensure_category_dir(target_cat)
@@ -2452,20 +2424,20 @@ class PluginAPI:
                 if moved:
                     moved_count += 1
                     await self._refresh_embedding_for_path(str(new), old_path=p)
-            return jsonify({"success": True, "count": moved_count})
+            return json_response({"success": True, "count": moved_count})
         except Exception as e:
             logger.error(f"批量移动失败: {e}", exc_info=True)
-            return jsonify({"success": False, "error": str(e)})
+            return json_response({"success": False, "error": str(e)})
 
     async def handle_batch_character(self):
         try:
-            data = await request.get_json() or {}
+            data = await request.json() or {}
             hashes = set(data.get("hashes", []))
             character = self._normalize_character_key(str(data.get("character", "") or ""))
             if not hashes:
-                return jsonify({"success": False, "error": "缺少 hashes"})
+                return json_response({"success": False, "error": "缺少 hashes"})
             if character and character not in set(self._cfg.get_characters()):
-                return jsonify({"success": False, "error": f"角色无效: {character}"})
+                return json_response({"success": False, "error": f"角色无效: {character}"})
             updated = 0
             index = self._build_full_index_snapshot()
             for path, meta in index.items():
@@ -2476,19 +2448,19 @@ class PluginAPI:
                 if await self._update_index_path(path, {"character": character}):
                     await self._refresh_embedding_for_path(path)
                     updated += 1
-            return jsonify({"success": True, "count": updated})
+            return json_response({"success": True, "count": updated})
         except Exception as e:
             logger.error(f"批量分配角色失败: {e}", exc_info=True)
-            return jsonify({"success": False, "error": str(e)})
+            return json_response({"success": False, "error": str(e)})
 
     async def handle_batch_work(self):
         """批量设置/清空所选表情包的作品名（自由文本，空串表示清空标注）。"""
         try:
-            data = await request.get_json() or {}
+            data = await request.json() or {}
             hashes = set(data.get("hashes", []))
             work = self._normalize_work(data.get("work", ""))
             if not hashes:
-                return jsonify({"success": False, "error": "缺少 hashes"})
+                return json_response({"success": False, "error": "缺少 hashes"})
             updated = 0
             index = self._build_full_index_snapshot()
             for path, meta in index.items():
@@ -2499,18 +2471,18 @@ class PluginAPI:
                 if await self._update_index_path(path, {"work": work}):
                     await self._refresh_embedding_for_path(path)
                     updated += 1
-            return jsonify({"success": True, "count": updated})
+            return json_response({"success": True, "count": updated})
         except Exception as e:
             logger.error(f"批量设置作品名失败: {e}", exc_info=True)
-            return jsonify({"success": False, "error": str(e)})
+            return json_response({"success": False, "error": str(e)})
 
     async def handle_batch_scope(self):
         try:
-            data = await request.get_json() or {}
+            data = await request.json() or {}
             hashes = set(data.get("hashes", []))
             scope = self._norm_scope(data.get("scope_mode"))
             if not hashes or not scope:
-                return jsonify({"success": False, "error": "缺少参数"})
+                return json_response({"success": False, "error": "缺少参数"})
             updated = 0
             skipped = 0
 
@@ -2523,18 +2495,18 @@ class PluginAPI:
                     continue
                 if await self._update_index_path(p, {"scope_mode": scope}):
                     updated += 1
-            return jsonify({"success": True, "count": updated, "skipped": skipped})
+            return json_response({"success": True, "count": updated, "skipped": skipped})
         except Exception as e:
             logger.error(f"批量作用域更新失败: {e}", exc_info=True)
-            return jsonify({"success": False, "error": str(e)})
+            return json_response({"success": False, "error": str(e)})
 
     async def handle_batch_favorite(self):
         try:
-            data = await request.get_json() or {}
+            data = await request.json() or {}
             hashes = set(data.get("hashes", []))
             favorite = str(data.get("favorite", "true")).lower() != "false"
             if not hashes:
-                return jsonify({"success": True, "count": 0})
+                return json_response({"success": True, "count": 0})
             updated = 0
 
             index = self._build_full_index_snapshot()
@@ -2543,20 +2515,19 @@ class PluginAPI:
                     continue
                 if await self._update_index_path(p, {"is_favorite": 1 if favorite else 0}):
                     updated += 1
-            return jsonify({"success": True, "count": updated})
+            return json_response({"success": True, "count": updated})
         except Exception as e:
             logger.error(f"批量收藏失败: {e}", exc_info=True)
-            return jsonify({"success": False, "error": str(e)})
+            return json_response({"success": False, "error": str(e)})
 
     async def handle_batch_upload(self):
         try:
             self._prune_batch_upload_tasks()
             files_data = []
-            try:
-                data = await request.get_json()
-            except Exception:
-                data = None
-            if data and "_files" in data:
+            data = None
+            if not (request.content_type or "").lower().startswith("multipart/"):
+                data = await request.json()
+            if isinstance(data, dict) and "_files" in data:
                 for fi in data.get("_files", []):
                     b64 = fi.get("base64", "")
                     content = self._decode_base64_payload(b64)
@@ -2579,20 +2550,20 @@ class PluginAPI:
                 concurrency = self._optional_int(data.get("concurrency"))
                 rpm = self._optional_int(data.get("rpm"))
             else:
-                files = await request.files
-                form = await request.form
+                files = await request.files()
+                form = await request.form()
                 category = form.get("category", "").strip()
                 auto_analyze = form.get("auto_analyze", "false").lower() == "true"
                 character = self._normalize_character_key(str(form.get("character", "") or ""))
                 work = self._normalize_work(form.get("work", ""))
                 concurrency = self._optional_int(form.get("concurrency"))
                 rpm = self._optional_int(form.get("rpm"))
-                for field_name in files:
-                    f = files[field_name]
+                # AstrBot's PluginMultiDict keeps duplicate keys, including repeated "file".
+                for f in (item for key in files.keys() for item in files.getlist(key)):
                     ext = Path(f.filename or "upload.png").suffix.lower()
                     if not self._is_allowed_ext(ext):
                         continue
-                    content = f.read()
+                    content = await f.read()
                     if content:
                         files_data.append(
                             {
@@ -2604,13 +2575,13 @@ class PluginAPI:
                         )
 
             if not files_data:
-                return jsonify({"success": False, "error": "没有上传有效的图片文件"})
+                return json_response({"success": False, "error": "没有上传有效的图片文件"})
 
             fallback = category or (
                 self._get_category_keys()[0] if self._get_category_keys() else None
             )
             if not fallback:
-                return jsonify({"success": False, "error": "未配置任何分类"})
+                return json_response({"success": False, "error": "未配置任何分类"})
 
             task_id = str(uuid.uuid4())
             now = self._task_now()
@@ -2646,7 +2617,7 @@ class PluginAPI:
                 )
             )
             defaults = self._batch_throttle_defaults()
-            return jsonify(
+            return json_response(
                 {
                     "success": True,
                     "task_id": task_id,
@@ -2659,7 +2630,7 @@ class PluginAPI:
             )
         except Exception as e:
             logger.error(f"批量上传失败: {e}", exc_info=True)
-            return jsonify({"success": False, "error": str(e)})
+            return json_response({"success": False, "error": str(e)})
 
     async def _process_batch(
         self,
@@ -3142,8 +3113,8 @@ class PluginAPI:
                 "pending_missing": pending_missing,
                 "pending_no_desc": pending_no_desc,
             }
-            if request.args.get("include_semantics") == "true" and hasattr(db, "get_emoji_hashes"):
-                eligible = self._semantic_reanalyze_hashes(request.args)
+            if request.query.get("include_semantics") == "true" and hasattr(db, "get_emoji_hashes"):
+                eligible = self._semantic_reanalyze_hashes(request.query)
                 payload["semantics"] = sum(
                     1 for meta in index.values()
                     if isinstance(meta, dict) and meta.get("hash") in eligible
@@ -3151,10 +3122,10 @@ class PluginAPI:
                 )
             payload.update(self._batch_throttle_defaults())
             payload["max_items"] = self.REANALYZE_MAX_ITEMS
-            return jsonify(payload)
+            return json_response(payload)
         except Exception as e:
             logger.error(f"扫描重新识别范围失败: {e}", exc_info=True)
-            return jsonify({"success": False, "error": str(e)})
+            return json_response({"success": False, "error": str(e)})
 
     async def handle_missing_description(self):
         """GET /images/missing-description —— 列出识别失败（描述为空）的条目。
@@ -3163,11 +3134,11 @@ class PluginAPI:
         检测」先用它把清单摆出来，再让用户决定逐张手写还是交给批量重跑。
         """
         try:
-            scope = str(request.args.get("scope", "library") or "library").strip().lower()
+            scope = str(request.query.get("scope", "library") or "library").strip().lower()
             if scope not in self.REANALYZE_SCOPES:
                 scope = "library"
-            page = max(1, request.args.get("page", 1, type=int) or 1)
-            page_size = max(1, min(request.args.get("size", 24, type=int) or 24, 200))
+            page = max(1, request.query.get("page", 1, type=int) or 1)
+            page_size = max(1, min(request.query.get("size", 24, type=int) or 24, 200))
 
             items: list[dict[str, Any]] = []
             scanned = 0
@@ -3207,7 +3178,7 @@ class PluginAPI:
 
             total = len(items)
             start = (page - 1) * page_size
-            return jsonify(
+            return json_response(
                 {
                     "success": True,
                     "scope": scope,
@@ -3223,7 +3194,7 @@ class PluginAPI:
             )
         except Exception as e:
             logger.error(f"列出识别失败条目失败: {e}", exc_info=True)
-            return jsonify({"success": False, "error": str(e)})
+            return json_response({"success": False, "error": str(e)})
 
     async def handle_batch_reanalyze(self):
         """启动一个批量重新识别任务，补齐或覆盖标签 / 描述 / 场景 / 图上文字 / 情绪。
@@ -3234,17 +3205,17 @@ class PluginAPI:
         try:
             self._prune_batch_upload_tasks()
             if not self._db:
-                return jsonify({"success": False, "error": "db_service unavailable"})
+                return json_response({"success": False, "error": "db_service unavailable"})
             if not getattr(self.plugin, "image_processor_service", None):
-                return jsonify({"success": False, "error": "视觉识别服务不可用"})
+                return json_response({"success": False, "error": "视觉识别服务不可用"})
 
-            data = await request.get_json() or {}
+            data = await request.json() or {}
             target = str(data.get("target", "selected") or "selected").strip().lower()
             if target not in self.REANALYZE_TARGETS:
-                return jsonify({"success": False, "error": f"未知的目标范围: {target}"})
+                return json_response({"success": False, "error": f"未知的目标范围: {target}"})
             scope = str(data.get("scope", "library") or "library").strip().lower()
             if scope not in self.REANALYZE_SCOPES:
-                return jsonify({"success": False, "error": f"未知的作用范围: {scope}"})
+                return json_response({"success": False, "error": f"未知的作用范围: {scope}"})
             hashes = [str(h) for h in (data.get("hashes") or []) if str(h or "").strip()]
             items, error = self._collect_reanalyze_targets(
                 target=target,
@@ -3255,7 +3226,7 @@ class PluginAPI:
                 filters=data.get("filters") if isinstance(data.get("filters"), dict) else None,
             )
             if error:
-                return jsonify({"success": False, "error": error})
+                return json_response({"success": False, "error": error})
 
             can_replace = target != "semantics"
             overwrite = can_replace and bool(data.get("overwrite"))
@@ -3296,7 +3267,7 @@ class PluginAPI:
                 )
             )
             defaults = self._batch_throttle_defaults()
-            return jsonify(
+            return json_response(
                 {
                     "success": True,
                     "task_id": task_id,
@@ -3311,7 +3282,7 @@ class PluginAPI:
             )
         except Exception as e:
             logger.error(f"批量重新识别启动失败: {e}", exc_info=True)
-            return jsonify({"success": False, "error": str(e)})
+            return json_response({"success": False, "error": str(e)})
 
     async def _process_reanalyze_batch(
         self,
@@ -3694,29 +3665,29 @@ class PluginAPI:
 
     async def handle_batch_upload_status(self):
         self._prune_batch_upload_tasks()
-        task_id = request.args.get("task_id", "").strip()
+        task_id = request.query.get("task_id", "").strip()
         if not task_id:
-            return jsonify({"success": False, "error": "无效的任务ID"})
+            return json_response({"success": False, "error": "无效的任务ID"})
         task = self.batch_upload_tasks.get(task_id)
         if not task:
-            return jsonify({"success": False, "error": "任务不存在或已过期"})
-        return jsonify(self._batch_status_payload(task_id, task))
+            return json_response({"success": False, "error": "任务不存在或已过期"})
+        return json_response(self._batch_status_payload(task_id, task))
 
     async def handle_batch_upload_control(self):
         """暂停 / 继续 / 取消一个正在跑的批量导入任务。"""
         try:
-            data = await request.get_json() or {}
+            data = await request.json() or {}
             task_id = str(data.get("task_id", "") or "").strip()
             action = str(data.get("action", "") or "").strip().lower()
             if not task_id:
-                return jsonify({"success": False, "error": "无效的任务ID"})
+                return json_response({"success": False, "error": "无效的任务ID"})
             task = self.batch_upload_tasks.get(task_id)
             if not task:
-                return jsonify({"success": False, "error": "任务不存在或已过期"})
+                return json_response({"success": False, "error": "任务不存在或已过期"})
             if action not in {"pause", "resume", "cancel"}:
-                return jsonify({"success": False, "error": f"未知操作: {action}"})
+                return json_response({"success": False, "error": f"未知操作: {action}"})
             if task.get("status") not in self.BATCH_ACTIVE_STATUSES:
-                return jsonify({"success": False, "error": "任务已结束"})
+                return json_response({"success": False, "error": "任务已结束"})
 
             if action == "pause":
                 task["paused"] = True
@@ -3728,19 +3699,19 @@ class PluginAPI:
                 task["cancel_requested"] = True
                 task["paused"] = False
             task["updated_at"] = self._task_now()
-            return jsonify(self._batch_status_payload(task_id, task))
+            return json_response(self._batch_status_payload(task_id, task))
         except Exception as e:
             logger.error(f"批量导入控制失败: {e}", exc_info=True)
-            return jsonify({"success": False, "error": str(e)})
+            return json_response({"success": False, "error": str(e)})
 
     # ── Repair / Storage maintenance ─────────────────────────
 
     async def handle_scope_repair(self):
         try:
-            data = await request.get_json() or {}
+            data = await request.json() or {}
             origin_target = str(data.get("origin_target", "") or "").strip()
             if not origin_target:
-                return jsonify({"success": False, "error": "缺少 origin_target"})
+                return json_response({"success": False, "error": "缺少 origin_target"})
 
             hashes_raw = data.get("hashes", [])
             hashes = {str(h).strip() for h in hashes_raw if str(h).strip()}
@@ -3765,21 +3736,21 @@ class PluginAPI:
                 if await self._update_index_path(path, updates):
                     updated += 1
 
-            return jsonify({"success": True, "count": updated, "skipped": skipped})
+            return json_response({"success": True, "count": updated, "skipped": skipped})
         except Exception as e:
             logger.error(f"作用域来源修复失败: {e}", exc_info=True)
-            return jsonify({"success": False, "error": str(e)})
+            return json_response({"success": False, "error": str(e)})
 
     async def handle_storage_scan(self):
         try:
-            return jsonify(self._build_storage_report())
+            return json_response(self._build_storage_report())
         except Exception as e:
             logger.error(f"存储扫描失败: {e}", exc_info=True)
-            return jsonify({"success": False, "error": str(e)})
+            return json_response({"success": False, "error": str(e)})
 
     async def handle_storage_cleanup(self):
         try:
-            data = await request.get_json() or {}
+            data = await request.json() or {}
             report = self._build_storage_report(include_items=True)
             sections_raw = data.get("sections")
             if isinstance(sections_raw, list):
@@ -3838,7 +3809,7 @@ class PluginAPI:
                     report.get(key, {}).get("items", [])
                 )
 
-            return jsonify(
+            return json_response(
                 {
                     "success": True,
                     "removed": removed,
@@ -3847,7 +3818,7 @@ class PluginAPI:
             )
         except Exception as e:
             logger.error(f"存储清理失败: {e}", exc_info=True)
-            return jsonify({"success": False, "error": str(e)})
+            return json_response({"success": False, "error": str(e)})
 
     # ── VLM Analyze ───────────────────────────────────────────
 
@@ -3864,9 +3835,9 @@ class PluginAPI:
         try:
             proc = getattr(self.plugin, "image_processor_service", None)
             if not proc:
-                return jsonify({"success": False, "error": "图片处理服务不可用"})
+                return json_response({"success": False, "error": "图片处理服务不可用"})
 
-            data = await request.get_json() or {}
+            data = await request.json() or {}
             img_hash = (data.get("hash", "") or "").strip()
             img_base64 = (data.get("base64", "") or "").strip()
             pending_id = self._optional_int(data.get("pending_id")) or 0
@@ -3900,7 +3871,7 @@ class PluginAPI:
 
                 file_content = self._decode_base64_payload(img_base64)
                 if file_content is None:
-                    return jsonify({"success": False, "error": "图片数据无效"})
+                    return json_response({"success": False, "error": "图片数据无效"})
                 ext = ".png"
                 if img_base64.startswith("data:image/jpeg") or img_base64.startswith("data:image/jpg"):
                     ext = ".jpg"
@@ -3916,7 +3887,7 @@ class PluginAPI:
                 tmp_file_to_cleanup = file_path
 
             if not file_path:
-                return jsonify(
+                return json_response(
                     {"success": False, "error": "缺少 hash、pending_id 或 base64 图片数据"}
                 )
 
@@ -3935,11 +3906,11 @@ class PluginAPI:
                 known=known or None,
             )
             if cat == getattr(proc, "CATEGORY_FILTERED", None):
-                return jsonify({"success": False, "error": "图片内容审核不通过"})
+                return json_response({"success": False, "error": "图片内容审核不通过"})
             if not cat:
-                return jsonify({"success": False, "error": "无法识别图片分类"})
+                return json_response({"success": False, "error": "无法识别图片分类"})
 
-            return jsonify(
+            return json_response(
                 {
                     "success": True,
                     "category": cat,
@@ -3954,7 +3925,7 @@ class PluginAPI:
             )
         except Exception as e:
             logger.error(f"VLM分析失败: {e}", exc_info=True)
-            return jsonify({"success": False, "error": f"分析失败: {e}"})
+            return json_response({"success": False, "error": f"分析失败: {e}"})
         finally:
             if tmp_file_to_cleanup:
                 try:
@@ -3976,17 +3947,17 @@ class PluginAPI:
                 if isinstance(meta, dict):
                     c = str(meta.get("category", "unknown"))
                     cats[c] = cats.get(c, 0) + 1
-            return jsonify({"success": True, "categories": cats})
+            return json_response({"success": True, "categories": cats})
         except Exception as e:
             logger.error(f"获取分类失败: {e}")
-            return jsonify({"success": False, "error": str(e)})
+            return json_response({"success": False, "error": str(e)})
 
     async def _categories_update(self):
         try:
-            data = await request.get_json() or {}
+            data = await request.json() or {}
             items = data.get("categories", [])
             if not isinstance(items, list) or not items:
-                return jsonify({"success": False, "error": "分类列表无效"})
+                return json_response({"success": False, "error": "分类列表无效"})
 
             keys: list[str] = []
             info: dict[str, dict] = {}
@@ -4010,14 +3981,14 @@ class PluginAPI:
                     keys.append(key)
 
             if not keys:
-                return jsonify({"success": False, "error": "分类列表无效"})
+                return json_response({"success": False, "error": "分类列表无效"})
 
             # Validate the entire batch before saving any configuration.
             for key in keys:
                 validate_category_key(key)
                 category_path(self._cfg.categories_dir, key)
             if len({key.casefold() for key in keys}) != len(keys):
-                return jsonify({"success": False, "error": "分类 key 不能存在大小写重名"})
+                return json_response({"success": False, "error": "分类 key 不能存在大小写重名"})
 
             async with self._category_move_lock:
                 removed = set(self._get_category_keys()) - set(keys)
@@ -4033,10 +4004,10 @@ class PluginAPI:
                 affected = await self._remove_category_emotions(removed)
             for path in affected:
                 await self._refresh_embedding_for_path(path)
-            return jsonify({"success": True, "categories": keys})
+            return json_response({"success": True, "categories": keys})
         except Exception as e:
             logger.error(f"更新分类失败: {e}", exc_info=True)
-            return jsonify({"success": False, "error": str(e)})
+            return json_response({"success": False, "error": str(e)})
 
     async def handle_delete_category(self):
         async with self._category_move_lock:
@@ -4053,16 +4024,16 @@ class PluginAPI:
 
     async def _delete_category(self):
         try:
-            data = await request.get_json() or {}
+            data = await request.json() or {}
             key = str(data.get("key", "")).strip()
             if not key:
-                return jsonify({"success": False, "error": "分类Key无效"})
+                return json_response({"success": False, "error": "分类Key无效"})
 
             cur_cats = list(self._cfg.categories or [])
             if key not in cur_cats:
-                return jsonify({"success": False, "error": "分类不存在"})
+                return json_response({"success": False, "error": "分类不存在"})
             if len(cur_cats) <= 1:
-                return jsonify({"success": False, "error": "至少需要保留1个分类"})
+                return json_response({"success": False, "error": "至少需要保留1个分类"})
 
             cat_dir = category_path(self._data_dir / "categories", key)
             updated = [c for c in cur_cats if c != key]
@@ -4075,7 +4046,7 @@ class PluginAPI:
                 if isinstance(m, dict) and m.get("category") == key:
                     file = Path(p)
                     if file.is_symlink() or not file.resolve().is_relative_to(cat_dir.resolve()):
-                        return jsonify({"success": False, "error": "分类中存在越界或链接文件，请先修复索引"})
+                        return json_response({"success": False, "error": "分类中存在越界或链接文件，请先修复索引"})
             deleted_paths: list[str] = []
             for p, m in list(index.items()):
                 if not isinstance(m, dict) or m.get("category") != key:
@@ -4113,12 +4084,46 @@ class PluginAPI:
             for path in affected:
                 await self._refresh_embedding_for_path(path)
 
-            return jsonify(
+            return json_response(
                 {"success": True, "deleted": key, "categories": updated, "deleted_files": deleted}
             )
         except Exception as e:
             logger.error(f"删除分类失败: {e}", exc_info=True)
-            return jsonify({"success": False, "error": str(e)})
+            return json_response({"success": False, "error": str(e)})
+
+    async def handle_persona_bindings(self):
+        """List persona IDs, or update only the associations the user edited."""
+        cfg = self._cfg
+        if request.method == "POST":
+            try:
+                data = await request.json()
+            except ValueError:
+                data = None
+            if (not isinstance(data, dict) or set(data) != {"enabled", "changes"}
+                    or not isinstance(data["enabled"], bool) or not isinstance(data["changes"], dict)):
+                return json_response({"success": False, "error": "人格设置格式无效"}, status_code=400)
+            bindings = persona_bindings(cfg)
+            ids = {item["id"] for item in persona_choices(self.plugin)}
+            keys = set(cfg.get_characters())
+            if self._db:
+                keys.update(self._db.get_character_counts())
+            for name, value in data["changes"].items():
+                if name not in ids or not (value is None or isinstance(value, str) and (not value or value in keys)):
+                    return json_response({"success": False, "error": "人格或角色不存在，请刷新后重试"}, status_code=400)
+                if value is None:
+                    bindings.pop(name, None)
+                else:
+                    bindings[name] = value
+            updates = {"persona_character_isolation": data["enabled"]}
+            if data["changes"]:
+                updates["persona_character_map"] = [f"{k}={v}" for k, v in bindings.items()]
+            if not cfg.update_config(updates):
+                return json_response({"success": False, "error": "人格设置保存失败"}, status_code=500)
+            logger.info(f"[人格表情库] 隔离={data['enabled']}，已更新 {len(data['changes'])} 项关联")
+        return json_response({
+            "success": True, "enabled": cfg.persona_character_isolation,
+            "personas": persona_choices(self.plugin),
+        })
 
     async def handle_characters(self):
         if request.method == "POST":
@@ -4128,7 +4133,7 @@ class PluginAPI:
     async def _characters_list(self):
         try:
             counts = self._db.get_character_counts() if self._db and hasattr(self._db, "get_character_counts") else {}
-            return jsonify(
+            return json_response(
                 {
                     "success": True,
                     "characters": self._build_characters_list(counts),
@@ -4137,14 +4142,14 @@ class PluginAPI:
             )
         except Exception as e:
             logger.error(f"获取角色列表失败: {e}")
-            return jsonify({"success": False, "error": str(e)})
+            return json_response({"success": False, "error": str(e)})
 
     async def _characters_update(self):
         try:
-            data = await request.get_json() or {}
+            data = await request.json() or {}
             items = data.get("characters", [])
             if not isinstance(items, list):
-                return jsonify({"success": False, "error": "角色列表无效"})
+                return json_response({"success": False, "error": "角色列表无效"})
             keys: list[str] = []
             info: dict[str, dict] = {}
             seen: set[str] = set()
@@ -4169,7 +4174,7 @@ class PluginAPI:
             self._cfg.save_characters()
             self._cfg.save_character_info()
             counts = self._db.get_character_counts() if self._db and hasattr(self._db, "get_character_counts") else {}
-            return jsonify(
+            return json_response(
                 {
                     "success": True,
                     "characters": self._build_characters_list(counts),
@@ -4177,14 +4182,14 @@ class PluginAPI:
             )
         except Exception as e:
             logger.error(f"更新角色列表失败: {e}", exc_info=True)
-            return jsonify({"success": False, "error": str(e)})
+            return json_response({"success": False, "error": str(e)})
 
     async def handle_delete_character(self):
         try:
-            data = await request.get_json() or {}
+            data = await request.json() or {}
             key = self._normalize_character_key(str(data.get("key") or ""))
             if not key:
-                return jsonify({"success": False, "error": "缺少 key"})
+                return json_response({"success": False, "error": "缺少 key"})
             updated = [item for item in self._cfg.get_characters() if item != key]
             info = dict(self._cfg.character_info or {})
             info.pop(key, None)
@@ -4195,10 +4200,10 @@ class PluginAPI:
             self._cfg.save_characters()
             self._cfg.save_character_info()
             self._invalidate_bm25()
-            return jsonify({"success": True, "deleted": key, "characters": updated})
+            return json_response({"success": True, "deleted": key, "characters": updated})
         except Exception as e:
             logger.error(f"删除角色失败: {e}", exc_info=True)
-            return jsonify({"success": False, "error": str(e)})
+            return json_response({"success": False, "error": str(e)})
 
     def _work_counts(self) -> dict[str, int]:
         """作品名 -> 数量。优先走 DB 聚合，退化时扫内存索引。"""
@@ -4226,7 +4231,7 @@ class PluginAPI:
                 if name
             ]
             works.sort(key=lambda item: (-item["count"], item["name"]))
-            return jsonify(
+            return json_response(
                 {
                     "success": True,
                     "works": works,
@@ -4235,12 +4240,12 @@ class PluginAPI:
             )
         except Exception as e:
             logger.error(f"获取作品列表失败: {e}")
-            return jsonify({"success": False, "error": str(e)})
+            return json_response({"success": False, "error": str(e)})
 
     async def handle_get_emotions(self):
         try:
             info = self._cfg.get_category_info()
-            return jsonify({"success": True, "emotions": info})
+            return json_response({"success": True, "emotions": info})
         except Exception as e:
             logger.error(f"获取情绪分类失败: {e}")
-            return jsonify({"success": False, "error": str(e)})
+            return json_response({"success": False, "error": str(e)})

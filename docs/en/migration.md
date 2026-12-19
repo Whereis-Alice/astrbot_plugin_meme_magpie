@@ -46,14 +46,22 @@ If auto-detection fails, pass the path explicitly:
 
 **What moves**
 
-- Every image under `categories/`, plus `pending/` review images and `raw/` staging images
+- Images referenced by the source database under `categories/`, `pending/` or `raw/`
 - Database rows: category, tags, scenes, description, emotions, use count, scope, source, ingestion method
 - Review-queue entries and the dedup blocklist
 - `categories.json` / `category_info.json` / `characters.json` / `character_info.json`
-- The old plugin's config values (only keys this plugin also has; new settings keep their defaults)
+- Compatible settings still at their defaults in this plugin. Persona mappings become a list and `jev_provider_id` maps to `meme_decision_provider_id`
 
-**What does not move**: thumbnail cache, temp files, semantic vectors. Vectors are topped up automatically on startup — you do not have to do anything. Only run `/mp rebuild_index` if the index itself looks broken (files are there but nothing shows up in search); it rebuilds the index only and **never deletes images**.
+SQLite embeddings are imported alongside matching images. Thumbnail caches, temporary files and the upstream Faiss index stay behind. With semantic search enabled, missing vectors are filled in as needed on startup.
 
 After migrating, check that "max stickers" is large enough. If you just brought in several hundred images while the cap is still a small number, everything above the cap counts as overflow. The default is `2000` and overflow only produces a log warning by default — see [Library capacity cap](configuration.md#library-capacity-cap).
 
 You get a report at the end: how many images moved, how many were skipped (already present / file missing / duplicate hash), how many failed. Filename collisions are renamed, never overwritten.
+
+The importer accepts relative paths and old absolute paths. Check the report for ambiguous filenames or SHA-256 mismatches. In `move` mode an original is removed only after its destination record is confirmed.
+
+## Relocating an existing Meme Thief library
+
+Stop AstrBot, back up and copy all of `data/plugin_data/astrbot_plugin_meme_magpie/` including `categories/`, `pending/`, `cache/` and the vector index. Keep `data/config/astrbot_plugin_meme_magpie_config.json` separately. At startup the plugin uses the relative location and content hash to repair moved paths while preserving annotations, provenance, review IDs and reusable vectors.
+
+If the recovery log reports unresolved files, check the directory layout and file contents, finish copying and reload. Startup cleanup, scheduled cleanup, capacity eviction and startup vector backfill pause until the restore is complete.

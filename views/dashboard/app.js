@@ -72,7 +72,7 @@ createApp({
         const pendingCurrentPage = ref(1);
         const pendingPageSize = ref(24);
         let pendingRequestId = 0;
-        const bridge = window.AstrBotPluginPage;
+        const bridge = window.AstrBotPluginView;
         const localeVersion = ref(0);
 
         const getLocale = () => {
@@ -80,7 +80,10 @@ createApp({
             return locale || 'en-US';
         };
 
-        const resolveUiLocale = () => (getLocale().toLowerCase().startsWith('zh') ? 'zh-CN' : 'en-US');
+        const resolveUiLocale = () => {
+            const lang = getLocale().toLowerCase().split(/[-_]/)[0];
+            return lang === 'zh' ? 'zh-CN' : lang === 'ru' ? 'ru-RU' : 'en-US';
+        };
 
         const getByPath = (source, key) => {
             if (!source || typeof source !== 'object' || !key) return undefined;
@@ -186,6 +189,10 @@ createApp({
         const batchWorkOpen = ref(false);
         const batchTargetWork = ref('');
         const charactersOpen = ref(false);
+        const personaSettings = reactive({ enabled: false, rows: [], status: 'idle' });
+        let personaRequest = 0;
+        const personaDirty = computed(() => personaSettings.enabled !== personaSettings.savedEnabled
+            || personaSettings.rows.some(row => row.character !== row.saved));
         const newCharacter = reactive({ key: '', name: '' });
         const addingCharacter = ref(false);
         const deletingCharacterKey = ref('');
@@ -244,6 +251,7 @@ createApp({
         // 程序自己写进表单的内容（AI 识别结果、拖进来的文件）不会触发 input 事件，
         // 这里额外兜底，避免识别完手一抖就白跑一趟。
         const modalDirtyExtra = {
+            characters: () => personaDirty.value || newCharacter.key || newCharacter.name,
             preview: () => isEditing.value,
             upload: () => Boolean(uploadFile.value),
             batchUpload: () => batchFiles.value.length > 0,
@@ -255,6 +263,7 @@ createApp({
         };
         // 窗口里挂着后台任务的进度：此时表单已经被进度视图替掉，关掉就再也翻不回来，同样不能手滑关
         const modalBusyExtra = {
+            characters: () => personaSettings.status === 'saving',
             batchUpload: () => Boolean(batchTaskId.value),
             source: () => Boolean(sourceJob.value),
             export: () => exportActive.value,
@@ -3366,11 +3375,43 @@ createApp({
             return found ? found.name : key;
         };
 
+        const syncPersonaSettings = async (save = false) => {
+            if (personaSettings.status === 'saving') return;
+            const requestId = ++personaRequest;
+            personaSettings.status = save ? 'saving' : 'loading';
+            try {
+                const data = save
+                    ? await bridge.apiPost('persona-bindings', {
+                        enabled: personaSettings.enabled,
+                        changes: Object.fromEntries(personaSettings.rows
+                            .filter(row => row.character !== row.saved)
+                            .map(row => [row.id, row.character])),
+                    })
+                    : await bridge.apiGet('persona-bindings');
+                if (requestId !== personaRequest) return;
+                if (!data?.success || !Array.isArray(data.personas)) throw new Error(data?.error);
+                personaSettings.rows = data.personas.map(row => ({ ...row, saved: row.character }));
+                personaSettings.savedEnabled = personaSettings.enabled = data.enabled;
+                personaSettings.status = 'ready';
+                if (save) {
+                    releaseModal('characters');
+                    showAlert(t('pages.dashboard.characters.persona_saved', '人格设置已保存'), 'success');
+                }
+            } catch (error) {
+                if (requestId !== personaRequest) return;
+                personaSettings.status = save ? 'ready' : 'error';
+                if (save) showAlert(error.message || t('pages.dashboard.alerts.save_failed', '保存失败'), 'error');
+            }
+        };
+
         const openCharactersModal = () => {
             charactersOpen.value = true;
+            syncPersonaSettings();
         };
 
         const closeCharactersModal = () => {
+            if (personaSettings.status === 'saving') return;
+            ++personaRequest;
             charactersOpen.value = false;
         };
 
@@ -4308,6 +4349,9 @@ createApp({
             closeBatchWorkModal,
             confirmBatchWork,
             charactersOpen,
+            personaSettings,
+            personaDirty,
+            syncPersonaSettings,
             newCharacter,
             addingCharacter,
             deletingCharacterKey,

@@ -14,20 +14,19 @@ from astrbot_plugin_meme_magpie.plugin_api import PluginAPI
 
 
 @pytest.fixture()
-def quart_stub(monkeypatch):
-    """把 quart 的 request/jsonify 换成可控桩：jsonify 直接回传 dict。"""
-    monkeypatch.setattr(plugin_api_module, "jsonify", lambda payload: payload)
+def web_stub(monkeypatch):
+    """把 AstrBot Web 请求换成可控桩。"""
 
     def _set(*, args=None, payload=None):
-        async def get_json():
+        async def json():
             return payload
 
         monkeypatch.setattr(
             plugin_api_module,
             "request",
             types.SimpleNamespace(
-                args=args or {},
-                get_json=get_json,
+                query=args or {},
+                json=json,
                 method="POST" if payload is not None else "GET",
             ),
         )
@@ -56,7 +55,7 @@ def _api(*, db=None, index=None, base_dir=None, processor=None):
 
 class TestImageHashes:
     @pytest.mark.asyncio
-    async def test_uses_db_filters(self, quart_stub):
+    async def test_uses_db_filters(self, web_stub):
         calls: dict = {}
 
         def get_emoji_hashes(**kwargs):
@@ -65,7 +64,7 @@ class TestImageHashes:
 
         db = types.SimpleNamespace(count_total=lambda: 2, get_emoji_hashes=get_emoji_hashes)
         api = _api(db=db)
-        quart_stub(
+        web_stub(
             args={
                 "q": "Cat",
                 "category": "happy",
@@ -87,7 +86,7 @@ class TestImageHashes:
         }
 
     @pytest.mark.asyncio
-    async def test_falls_back_to_index_scan(self, quart_stub, tmp_path):
+    async def test_falls_back_to_index_scan(self, web_stub, tmp_path):
         keep = tmp_path / "a.gif"
         other = tmp_path / "b.gif"
         keep.write_bytes(b"x")
@@ -99,18 +98,18 @@ class TestImageHashes:
         }
         api = _api(index=index)
 
-        quart_stub(args={})
+        web_stub(args={})
         assert sorted((await api.handle_image_hashes())["hashes"]) == ["h1", "h2"]
 
-        quart_stub(args={"category": "happy"})
+        web_stub(args={"category": "happy"})
         assert (await api.handle_image_hashes())["hashes"] == ["h1"]
 
-        quart_stub(args={"q": "dog"})
+        web_stub(args={"q": "dog"})
         assert (await api.handle_image_hashes())["hashes"] == ["h2"]
 
     @pytest.mark.asyncio
     async def test_secondary_emotion_filter_leaves_primary_and_disk_path_intact(
-        self, quart_stub, tmp_path
+        self, web_stub, tmp_path
     ):
         keep = tmp_path / "a.gif"
         keep.write_bytes(b"x")
@@ -118,14 +117,14 @@ class TestImageHashes:
             str(keep): {"hash": "h1", "category": "happy", "emotions": ["sad"]},
         })
 
-        quart_stub(args={"category": "sad"})
+        web_stub(args={"category": "sad"})
         assert (await api.handle_image_hashes())["hashes"] == ["h1"]
         assert keep.read_bytes() == b"x"
 
 
 class TestPendingIds:
     @pytest.mark.asyncio
-    async def test_uses_db_filters(self, quart_stub):
+    async def test_uses_db_filters(self, web_stub):
         calls: dict = {}
 
         def get_pending_ids(category=None, search_query=None):
@@ -133,7 +132,7 @@ class TestPendingIds:
             return [3, 1]
 
         api = _api(db=types.SimpleNamespace(get_pending_ids=get_pending_ids))
-        quart_stub(args={"q": "Cat", "category": "happy"})
+        web_stub(args={"q": "Cat", "category": "happy"})
 
         result = await api.handle_pending_ids()
 
@@ -141,16 +140,16 @@ class TestPendingIds:
         assert calls == {"category": "happy", "search_query": "cat"}
 
     @pytest.mark.asyncio
-    async def test_without_db_returns_empty(self, quart_stub):
+    async def test_without_db_returns_empty(self, web_stub):
         api = _api(db=None)
-        quart_stub(args={})
+        web_stub(args={})
 
         assert await api.handle_pending_ids() == {"success": True, "ids": [], "total": 0}
 
 
 @pytest.mark.asyncio
 async def test_deleting_category_clears_secondary_without_deleting_its_image(
-    quart_stub, tmp_path
+    web_stub, tmp_path
 ):
     categories = tmp_path / "categories"
     primary_dir = categories / "sad"
@@ -171,7 +170,7 @@ async def test_deleting_category_clears_secondary_without_deleting_its_image(
     cfg.categories = ["happy", "sad"]
     api.plugin.update_config = lambda updates: setattr(cfg, "categories", updates["categories"])
 
-    quart_stub(payload={"key": "sad"})
+    web_stub(payload={"key": "sad"})
     result = await api.handle_delete_category()
 
     assert result["success"] is True
@@ -183,9 +182,9 @@ async def test_deleting_category_clears_secondary_without_deleting_its_image(
 
 class TestClearImages:
     @pytest.mark.asyncio
-    async def test_requires_confirmation(self, quart_stub):
+    async def test_requires_confirmation(self, web_stub):
         api = _api(db=types.SimpleNamespace(get_index_cache_readonly=lambda: {}))
-        quart_stub(payload={})
+        web_stub(payload={})
 
         result = await api.handle_clear_images()
 
@@ -193,7 +192,7 @@ class TestClearImages:
         assert result["error"] == "缺少确认标记"
 
     @pytest.mark.asyncio
-    async def test_deletes_files_index_and_thumbnails(self, quart_stub, tmp_path):
+    async def test_deletes_files_index_and_thumbnails(self, web_stub, tmp_path):
         img_a = tmp_path / "categories" / "happy" / "a.gif"
         img_b = tmp_path / "categories" / "sad" / "b.gif"
         img_a.parent.mkdir(parents=True)
@@ -228,7 +227,7 @@ class TestClearImages:
 
         proc = _Processor()
         api = _api(db=db, base_dir=tmp_path, processor=proc)
-        quart_stub(payload={"confirm": True})
+        web_stub(payload={"confirm": True})
 
         result = await api.handle_clear_images()
 
@@ -242,7 +241,7 @@ class TestClearImages:
         assert sorted(proc.invalidated) == ["h1", "h2"]
 
     @pytest.mark.asyncio
-    async def test_missing_files_still_drop_index_rows(self, quart_stub, tmp_path):
+    async def test_missing_files_still_drop_index_rows(self, web_stub, tmp_path):
         """文件已被外部删除时，索引行也要顺手清掉（幂等）。"""
         index = {
             str(tmp_path / "gone.gif"): {"hash": "h-old", "category": "happy"},
@@ -257,7 +256,7 @@ class TestClearImages:
             delete_paths=delete_paths,
         )
         api = _api(db=db, base_dir=tmp_path)
-        quart_stub(payload={"confirm": True})
+        web_stub(payload={"confirm": True})
 
         result = await api.handle_clear_images()
 
@@ -299,12 +298,12 @@ async def _export_plugin(tmp_path: Path):
 
 class TestExportEndpoints:
     @pytest.mark.asyncio
-    async def test_start_status_download_round(self, quart_stub, tmp_path, monkeypatch):
+    async def test_start_status_download_round(self, web_stub, tmp_path, monkeypatch):
         import asyncio
         import zipfile
 
         api, _db, data_dir = await _export_plugin(tmp_path)
-        quart_stub(payload={"scope": "all", "include_pending": False, "include_blacklist": False})
+        web_stub(payload={"scope": "all", "include_pending": False, "include_blacklist": False})
 
         started = await api.handle_export_start()
         assert started["success"] is True
@@ -312,7 +311,7 @@ class TestExportEndpoints:
 
         task = None
         for _ in range(200):
-            quart_stub(args={"task_id": task_id})
+            web_stub(args={"task_id": task_id})
             status = await api.handle_export_status()
             assert status["success"] is True
             task = status["task"]
@@ -333,22 +332,22 @@ class TestExportEndpoints:
 
         sent: dict = {}
 
-        async def fake_send_file(path, **kwargs):
-            sent["path"] = path
+        def fake_file_response(path, **kwargs):
+            sent["path"] = str(path)
             sent["kwargs"] = kwargs
-            return {"sent": path}
+            return {"sent": str(path)}
 
-        monkeypatch.setattr(plugin_api_module, "send_file", fake_send_file)
-        quart_stub(args={"task_id": task_id})
+        monkeypatch.setattr(plugin_api_module, "file_response", fake_file_response)
+        web_stub(args={"task_id": task_id})
         download = await api.handle_export_download()
         assert download == {"sent": str(archive_path)}
-        assert sent["kwargs"]["as_attachment"] is True
-        assert sent["kwargs"]["attachment_filename"].endswith(".zip")
+        assert sent["kwargs"]["content_type"] == "application/zip"
+        assert sent["kwargs"]["filename"].endswith(".zip")
 
     @pytest.mark.asyncio
-    async def test_filtered_scope_requires_matches(self, quart_stub, tmp_path):
+    async def test_filtered_scope_requires_matches(self, web_stub, tmp_path):
         api, _db, _data_dir = await _export_plugin(tmp_path)
-        quart_stub(payload={"scope": "filtered", "q": "no-such-description"})
+        web_stub(payload={"scope": "filtered", "q": "no-such-description"})
 
         result = await api.handle_export_start()
 
@@ -356,9 +355,9 @@ class TestExportEndpoints:
         assert "没有可导出" in result["error"]
 
     @pytest.mark.asyncio
-    async def test_status_unknown_task_returns_error(self, quart_stub):
+    async def test_status_unknown_task_returns_error(self, web_stub):
         api = _api(db=None)
-        quart_stub(args={"task_id": "nope"})
+        web_stub(args={"task_id": "nope"})
 
         result = await api.handle_export_status()
 

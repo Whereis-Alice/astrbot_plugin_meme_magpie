@@ -133,8 +133,7 @@ def test_category_delete_preflights_all_targets_before_any_removal(tmp_path, mon
     monkeypatch.setattr(api, "_delete_index_paths", delete_rows)
     monkeypatch.setattr(module, "safe_remove_file", remove_file)
     monkeypatch.setattr(module.shutil, "rmtree", remove_tree)
-    monkeypatch.setattr(module, "request", SimpleNamespace(get_json=AsyncMock(return_value={"key": key})))
-    monkeypatch.setattr(module, "jsonify", lambda body: body)
+    monkeypatch.setattr(module, "request", SimpleNamespace(json=AsyncMock(return_value={"key": key})))
 
     result = asyncio.run(api.handle_delete_category())
     assert result["success"] is False

@@ -53,6 +53,6 @@ not vendor a copy of it.
 Artwork / 美术资源
 ------------------
 
-logo.png, assets/logo.svg, assets/mascot.svg and pages/dashboard/mascot.png were
+logo.png, assets/logo.svg, assets/mascot.svg and views/dashboard/mascot.png were
 created for this project and are released under the same AGPL-3.0 terms. They do
 not depict or derive from any third-party character or trademark.
