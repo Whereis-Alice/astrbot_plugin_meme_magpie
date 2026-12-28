@@ -32,6 +32,19 @@ finally:
 作品、角色、场景、情绪、标签、作用域等元数据。返回值不包含本地路径；候选只绑定
 当前事件，默认 10 分钟后失效。匹配不足时返回空列表。
 
+需要快速配图时，先检查门面的能力列表。支持 `local_search` 时可以为单次检索
+传入 `local_only=True`，沿用图上文字、角色、情绪别名、BM25 与关键词匹配，
+跳过向量服务。此选项不会改动聊天检索配置。会话开关、人格隔离、作用域和
+导出校验保持生效。每次搜索都会替换同一事件的候选，请在下一次搜索前导出。
+
+```python
+api = meme.get_meme_integration_api()
+if "local_search" in api.get_capabilities()["features"]:
+    candidates = await api.search_meme_candidates(
+        event, "嫌弃 无语", filters={"scope": "public"}, local_only=True
+    )
+```
+
 `export_meme_asset(emoji_id, event)` 只接受当前候选列表里的编号（例如 `emoji_1`
 或 `1`）。它返回短期资源句柄，句柄提供：
 

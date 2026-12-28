@@ -40,6 +40,7 @@ class MemeCandidateSearchService:
         *,
         limit: int = DEFAULT_MAX_RESULTS,
         filters: dict[str, Any] | None = None,
+        local_only: bool = False,
     ) -> list[dict[str, Any]]:
         """Search existing meme candidates and retain their private paths.
 
@@ -69,6 +70,8 @@ class MemeCandidateSearchService:
                 if not checker(event):
                     return []
             except Exception:
+                if local_only:
+                    return []
                 # Keep compatibility with light-weight test/adaptor objects;
                 # the exporter performs the final permission check.
                 pass
@@ -96,6 +99,7 @@ class MemeCandidateSearchService:
                 query,
                 limit=search_limit,
                 idx=idx,
+                local_only=local_only,
             )
         except Exception as exc:
             logger.warning("[Integration] 结构化搜索失败: %s", exc)
@@ -108,6 +112,17 @@ class MemeCandidateSearchService:
             candidate = self._make_integration_candidate(raw_result, idx, created_at)
             if candidate is None:
                 continue
+            if local_only and candidate["character"]:
+                # Match the display name used by the exported handle, while
+                # preserving filtering by the library's original key.
+                cfg = getattr(self.plugin, "plugin_config", None)
+                info = getattr(cfg, "character_info", None)
+                alias = info.get(candidate["character"]) if isinstance(info, dict) else None
+                display = str(alias.get("name") or "").strip() if isinstance(alias, dict) else ""
+                if display:
+                    named = {**candidate, "character": display}
+                    if self._candidate_matches_filters(named, filters):
+                        candidate = named
             path = str(candidate.get("path") or "")
             path_key = canonicalize_path(path)
             if not path_key or path_key in seen_paths:
@@ -176,17 +191,19 @@ class MemeCandidateSearchService:
         *,
         limit: int,
         idx: dict[str, Any],
+        local_only: bool = False,
     ) -> Any:
         """Reuse the plugin's selector; no second classification pipeline."""
 
+        options = {"local_only": True} if local_only else {}
         delegated = getattr(self.plugin, "_search_meme_candidates", None)
         if callable(delegated):
-            return await delegated(event, query, limit=limit, idx=idx)
+            return await delegated(event, query, limit=limit, idx=idx, **options)
         selector = getattr(self.plugin, "meme_selector", None)
         searcher = getattr(selector, "smart_search", None)
         if not callable(searcher):
             return []
-        return await searcher(query, limit=limit, idx=idx, event=event)
+        return await searcher(query, limit=limit, idx=idx, event=event, **options)
 
     def _emoji_turn_state(self, event: Any) -> Any:
         getter = getattr(self.plugin, "_emoji_turn_state", None)
@@ -312,6 +329,7 @@ class MemeCandidateSearchService:
             "path": path,
             "desc": desc,
             "emotion": category,
+            "emotions": normalize_label_list(meta.get("emotions")) or ([category] if category else []),
             "category": category,
             "tags": tags,
             "scenes": scenes,
@@ -432,6 +450,7 @@ class MemeCandidateSearchService:
             "emoji_id",
             "desc",
             "emotion",
+            "emotions",
             "category",
             "tags",
             "scenes",
@@ -449,5 +468,6 @@ class MemeCandidateSearchService:
         )
         result = {key: candidate.get(key) for key in safe_keys if key in candidate}
         result["tags"] = list(normalize_label_list(candidate.get("tags")))
+        result["emotions"] = list(normalize_label_list(candidate.get("emotions")))
         result["scenes"] = list(normalize_label_list(candidate.get("scenes")))
         return result

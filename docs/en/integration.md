@@ -33,6 +33,20 @@ returns an ID plus known work, character, scene, emotion, tags, and scope
 metadata. It never returns a local path. Candidates belong to the current event
 and expire after ten minutes by default. A weak match returns an empty list.
 
+For latency-sensitive calls, check for `local_search` and pass `local_only=True`.
+The request uses overlay and character matches, emotion aliases, BM25 and keyword
+fallbacks without contacting the embedding service. Chat settings, permission
+checks, persona isolation, scope and export validation are unchanged. Each search
+replaces the event's candidate IDs, so export before searching again.
+
+```python
+api = meme.get_meme_integration_api()
+if "local_search" in api.get_capabilities()["features"]:
+    candidates = await api.search_meme_candidates(
+        event, "disgust", filters={"scope": "public"}, local_only=True
+    )
+```
+
 `export_meme_asset(emoji_id, event)` accepts only an ID from the current
 candidate list, such as `emoji_1` or `1`. It returns a short-lived handle with:
 

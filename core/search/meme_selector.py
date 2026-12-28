@@ -398,11 +398,12 @@ class MemeSelector:
 
     async def smart_search(
         self, query: str, *, limit: int = 10, idx: dict | None = None, event=None,
-        character: str = "",
+        character: str = "", local_only: bool = False,
     ):
         """智能搜索（已迁移到 MemeSmartSelectService）。"""
         return await self._smart_select_service.smart_search(
             query, limit=limit, idx=idx, event=event, character=character,
+            local_only=local_only,
         )
 
     async def send_emoji_message(self, event: AstrMessageEvent, path: str):

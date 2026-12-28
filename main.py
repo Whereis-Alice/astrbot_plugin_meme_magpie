@@ -799,6 +799,7 @@ class Main(Star):
         limit: int = 5,
         idx: dict | None = None,
         character: str = "",
+        local_only: bool = False,
     ):
         """委托给 MemeSelector.smart_search。"""
         if idx is None:
@@ -808,7 +809,9 @@ class Main(Star):
                 else {}
             )
 
-        options = {"character": character} if character else {}
+        options: dict[str, Any] = {"character": character} if character else {}
+        if local_only:
+            options["local_only"] = True
         return await self.meme_selector.smart_search(
             query, limit=limit, idx=idx, event=event, **options
         )
@@ -820,13 +823,15 @@ class Main(Star):
         *,
         limit: int = 5,
         filters: dict[str, Any] | None = None,
+        local_only: bool = False,
     ) -> list[dict[str, Any]]:
-        """供其它插件调用的结构化搜索接口。"""
+        """结构化搜索。local_only 仅跳过本次检索的向量调用。"""
         return await self.get_meme_integration_service().search_meme_candidates(
             event,
             query,
             limit=limit,
             filters=filters,
+            local_only=local_only,
         )
 
     def _find_similar_categories(self, query: str, top_n: int = 3) -> list[str]:

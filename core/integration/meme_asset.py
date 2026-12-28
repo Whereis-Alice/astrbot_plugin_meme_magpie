@@ -907,6 +907,7 @@ class MemeMagpieIntegrationAPI:
             "api_version": self.api_version,
             "features": [
                 "structured_search",
+                "local_search",
                 "candidate_export",
                 "short_lived_handle",
                 "integrity_sha256",
@@ -924,10 +925,14 @@ class MemeMagpieIntegrationAPI:
         *,
         limit: int = 5,
         filters: dict[str, Any] | None = None,
+        local_only: bool = False,
     ) -> list[dict[str, Any]]:
+        """Use local text search for this call only when explicitly requested."""
         finder = getattr(self.plugin, "search_meme_candidates", None)
         if not callable(finder):
             return []
+        if local_only:
+            return await finder(event, query, limit=limit, filters=filters, local_only=True)
         return await finder(event, query, limit=limit, filters=filters)
 
     async def search_candidates(
@@ -937,10 +942,13 @@ class MemeMagpieIntegrationAPI:
         *,
         limit: int = 5,
         filters: dict[str, Any] | None = None,
+        local_only: bool = False,
     ) -> list[dict[str, Any]]:
         """Generic alias for consumers that do not use meme-specific names."""
 
-        return await self.search_meme_candidates(event, query, limit=limit, filters=filters)
+        return await self.search_meme_candidates(
+            event, query, limit=limit, filters=filters, local_only=local_only
+        )
 
     async def export_meme_asset(
         self,

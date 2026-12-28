@@ -327,3 +327,108 @@ def test_structured_search_filters_and_hides_path(tmp_path: Path):
     assert state.get_candidates()[0]["path"] == str(first)
 
     assert asyncio.run(Main.search_meme_candidates(plugin, _Event(), "", limit=5)) == []
+
+
+def test_local_search_exports_only_allowed_images_while_chat_waits(tmp_path: Path):
+    from astrbot_plugin_meme_magpie.main import Main
+    from core.search.meme_selector import MemeSelector
+
+    plugin, state, db = _plugin(tmp_path)
+    entries = []
+    for i, (scope, origin, character) in enumerate([
+        ("public", "", "alice"),
+        ("local", "group:100", "alice"),
+        ("local", "group:200", "alice"),
+        ("public", "", "other"),
+    ]):
+        path = plugin.base_dir / "categories" / "disgust" / f"{i}.jpg"
+        _, digest = _image(path, (i * 50, 90, 180))
+        entries.append({
+            "path": str(path), "hash": digest, "category": "disgust",
+            "desc": "皱眉嫌弃", "scope_mode": scope, "origin_target": origin,
+            "character": character,
+        })
+    asyncio.run(db.insert_batch(entries))
+    plugin.plugin_config.persona_character_isolation = True
+    plugin.plugin_config.persona_character_map = ["alice=alice"]
+    plugin.plugin_config.character_info = {"alice": {"name": "爱丽丝"}}
+    plugin.plugin_config.get_keyword_map = lambda: {"厌恶": "disgust"}
+
+    async def resolve(**kwargs):
+        return "alice", object(), False
+
+    plugin.context = SimpleNamespace(persona_manager=SimpleNamespace(resolve_selected_persona=resolve))
+    for name in (
+        "_search_meme_candidates", "search_meme_candidates", "get_meme_integration_service",
+        "export_meme_asset", "_get_asset_export_service",
+    ):
+        setattr(plugin, name, getattr(Main, name).__get__(plugin))
+    plugin.meme_selector = MemeSelector(plugin)
+    api = Main.get_meme_integration_api(plugin)
+    assert "local_search" in api.get_capabilities()["features"]
+
+    async def run():
+        started, finish = asyncio.Event(), asyncio.Event()
+        calls = []
+
+        async def slow_embedding(query, k):
+            calls.append(query)
+            started.set()
+            await finish.wait()
+            return [(entries[0]["path"], 1.0)]
+
+        plugin.meme_selector._smart_select_service._embedding_service = SimpleNamespace(
+            is_available=lambda: True, search=slow_embedding
+        )
+        chat = asyncio.create_task(api.search_meme_candidates(_Event(), "聊天"))
+        try:
+            await asyncio.wait_for(started.wait(), 2)
+            event = _Event()
+            rows = await asyncio.wait_for(api.search_candidates(
+                event, "厌恶", filters={"scope": "public", "character": "爱丽丝"}, local_only=True
+            ), 2)
+            assert [r["hash"] for r in rows] == [entries[0]["hash"]]
+            assert rows[0]["character"] == "爱丽丝"
+            assert rows[0]["emotions"] == ["disgust"]
+            assert "path" not in rows[0]
+            asset = await api.export_meme_asset(rows[0]["emoji_id"], event)
+            try:
+                assert asset.metadata["character"] == rows[0]["character"]
+                assert hashlib.sha256(await asset.read_bytes()).hexdigest() == rows[0]["hash"]
+            finally:
+                asset.release()
+            rows = await api.search_meme_candidates(event, "嫌弃", local_only=True)
+            assert {r["hash"] for r in rows} == {entry["hash"] for entry in entries[:2]}
+            plugin.is_send_enabled_for_event = lambda _event: False
+            assert await api.search_meme_candidates(event, "嫌弃", local_only=True) == []
+            assert not state.get_candidates()
+            assert not chat.done() and calls == ["聊天"]
+        finally:
+            finish.set()
+            assert (await chat)[0]["hash"] == entries[0]["hash"]
+
+    asyncio.run(run())
+
+
+def test_local_search_never_uses_embedding_on_alias_or_fuzzy_retries(tmp_path: Path):
+    from core.integration.candidate_search import MemeCandidateSearchService
+    from core.search.meme_selector import MemeSelector
+
+    plugin, _, _ = _plugin(tmp_path)
+    plugin.plugin_config.get_keyword_map = lambda: {"无语": "dumb"}
+    plugin.meme_selector = MemeSelector(plugin)
+    service = plugin.meme_selector._smart_select_service
+    calls = []
+    service._is_embedding_ready = lambda: pytest.fail("unexpected embedding provider lookup")
+    service._find_best_category_match = lambda *a, **kw: "sigh"
+
+    async def fallback(query, *args):
+        calls.append(query)
+        return []
+
+    service._search_images_fallback = fallback
+    result = asyncio.run(MemeCandidateSearchService(plugin).search_meme_candidates(
+        _Event(), "无语", local_only=True
+    ))
+    assert result == []
+    assert calls == ["无语 dumb", "dumb", "sigh"]

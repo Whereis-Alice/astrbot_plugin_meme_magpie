@@ -495,6 +495,7 @@ class MemeSmartSelectService:
         event: AstrMessageEvent | None = None,
         *,
         character: str = "",
+        local_only: bool = False,
     ) -> list[tuple[str, str, str, str]]:
         """根据查询词搜索图片（图上文字/角色 → 嵌入 → BM25）。"""
         try:
@@ -537,7 +538,7 @@ class MemeSmartSelectService:
                         return results
 
             # ── 嵌入检索路径 ──
-            if self._is_embedding_ready():
+            if not local_only and self._is_embedding_ready():
                 embedding_results = await self._embedding_service.search(query, limit * 5)
                 if embedding_results:
 
@@ -558,7 +559,7 @@ class MemeSmartSelectService:
                     logger.debug("[Embedding] 嵌入结果均被过滤，降级 BM25")
                 else:
                     logger.debug("[Embedding] 嵌入检索无结果，降级 BM25")
-            else:
+            elif not local_only:
                 logger.debug("[Embedding] 嵌入检索不可用，走 BM25")
 
             # ── BM25 降级路径 ──
@@ -648,6 +649,7 @@ class MemeSmartSelectService:
         event: AstrMessageEvent | None = None,
         *,
         character: str = "",
+        local_only: bool = False,
     ) -> list[tuple[str, str, str, str]]:
         """智能搜索表情包（带多级 fallback）。
 
@@ -689,7 +691,10 @@ class MemeSmartSelectService:
 
         # 将分类 key 加入原查询，使只有英文分类、缺少中文描述的旧索引也能被召回。
         expanded_query = " ".join([query, *mapped_categories])
-        options = {"character": character} if character else {}
+        options: dict[str, Any] = {"character": character} if character else {}
+        if local_only:
+            # The mode follows every retry, without changing concurrent chat searches.
+            options["local_only"] = True
         results = await self.search_images(
             expanded_query,
             limit=limit,
